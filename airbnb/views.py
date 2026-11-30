@@ -583,16 +583,18 @@ class BienViewSet(viewsets.ModelViewSet):
 
         seuil = get_airbnb_config().seuil_biens_conciergerie or 3
         role = getattr(request.user, 'role', None)
-        client_qs = Client.objects.all()
+        airbnb_scope_q = (
+            Q(id__in=base_qs.values_list('client_id', flat=True))
+            | Client.airbnb_client_q()
+            | Q(type_client_airbnb='particulier_sous_seuil')
+        )
+        client_qs = Client.objects.filter(is_archived=False)
         if role == 'client_conciergerie':
             client_qs = client_qs.filter(id=request.user.client_id) if request.user.client_id else client_qs.none()
         elif role == 'commercial':
-            client_qs = client_qs.filter(assigned_commercial=request.user)
+            client_qs = client_qs.filter(assigned_commercial=request.user).filter(airbnb_scope_q).distinct()
         else:
-            client_qs = client_qs.filter(
-                Q(id__in=base_qs.values_list('client_id', flat=True))
-                | Q(type_client_airbnb__in=['conciergerie', 'particulier_sous_seuil'])
-            ).distinct()
+            client_qs = client_qs.filter(airbnb_scope_q).distinct()
 
         clients_sous_seuil = (
             client_qs.annotate(

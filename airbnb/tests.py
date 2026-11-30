@@ -1798,6 +1798,17 @@ class Section12AuditRemediationTests(APITestCase):
         self.assertEqual(stats_resp.status_code, status.HTTP_200_OK)
         self.assertGreaterEqual(stats_resp.data['clients_sous_seuil_alerte'], 1)
 
+        # Classic non-Airbnb clients and archived Airbnb clients must NOT be counted
+        self.client.force_authenticate(user=self.admin)
+        baseline_count = self.client.get('/api/airbnb/biens/stats/').data['clients_sous_seuil_alerte']
+        Client.objects.create(first_name='Classic', last_name='Only', phone='0600881235')
+        Client.objects.create(
+            first_name='Archived', last_name='Airbnb', phone='0600881236',
+            type_client_airbnb='particulier_sous_seuil', is_archived=True,
+        )
+        after_count = self.client.get('/api/airbnb/biens/stats/').data['clients_sous_seuil_alerte']
+        self.assertEqual(after_count, baseline_count)
+
         # B4: ObjetTrouve crée WhatsApp avec template objet_trouve_signale
         cmd_b4 = CommandeAirbnb.objects.create(
             numero='CMD-B4-OBJ', bien=self.bien1, date_prestation=timezone.localdate(), statut='en_cours',
