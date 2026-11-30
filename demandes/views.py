@@ -1074,6 +1074,9 @@ class DemandeViewSet(viewsets.ModelViewSet):
             agent = Agent.objects.get(pk=agent_id)
         except Agent.DoesNotExist:
             return Response({'error': 'Profil introuvable'}, status=404)
+
+        if agent.is_archived or agent.statut == 'desactive':
+            return Response({'error': "Impossible d'affecter un profil désactivé."}, status=400)
         
         # Restriction pour le rôle chargé d'opérations
         if request.user.role == 'charge_operations':

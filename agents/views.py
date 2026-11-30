@@ -24,7 +24,15 @@ class AgentViewSet(viewsets.ModelViewSet):
                 agent.save()  # This will auto-trigger reversion and availability update
             except Exception as e:
                 print(f"Error auto-reverting agent {agent.id}: {e}")
-        return Agent.objects.filter(is_archived=False)
+        qs = Agent.objects.filter(is_archived=False)
+        if self.action == 'list':
+            statut_param = self.request.query_params.get('statut')
+            include_desactive = str(
+                self.request.query_params.get('include_desactive', '')
+            ).lower() in ('1', 'true', 'yes')
+            if statut_param != 'desactive' and not include_desactive:
+                qs = qs.exclude(statut='desactive')
+        return qs
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
     filterset_class = AgentFilter
     search_fields = ['first_name', 'last_name', 'phone', 'neighborhood', 'city', 'cin']
@@ -61,8 +69,14 @@ class AgentViewSet(viewsets.ModelViewSet):
         self._log_action(self.request.user, 'Profil créé', agent)
 
     def perform_update(self, serializer):
+        prev_statut = serializer.instance.statut if serializer.instance else None
         agent = serializer.save()
-        self._log_action(self.request.user, 'Profil modifié', agent)
+        if prev_statut != 'desactive' and agent.statut == 'desactive':
+            self._log_action(self.request.user, 'Profil désactivé', agent)
+        elif prev_statut == 'desactive' and agent.statut != 'desactive':
+            self._log_action(self.request.user, 'Profil réactivé', agent)
+        else:
+            self._log_action(self.request.user, 'Profil modifié', agent)
 
     def perform_destroy(self, instance):
         instance.is_archived = True
@@ -148,7 +162,10 @@ class AgentViewSet(viewsets.ModelViewSet):
             ).get(uuid=share_uuid)
         except (ProfilShare.DoesNotExist, ValueError):
             return Response({'error': 'Lien invalide ou expiré'}, status=404)
-        
+
+        if share.agent.is_archived or share.agent.statut == 'desactive':
+            return Response({'error': "Ce profil n'est plus disponible"}, status=404)
+
         serializer = PublicAgentProfileSerializer(share.agent, context={'request': request})
         data = dict(serializer.data)
         data['demande_context'] = {

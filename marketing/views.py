@@ -255,7 +255,7 @@ class CampaignViewSet(viewsets.ModelViewSet):
                     failed_count += 1
 
         elif campaign.target == 'profil':
-            recipients = Agent.objects.filter(is_archived=False, is_blacklisted=False).exclude(email="")
+            recipients = Agent.objects.filter(is_archived=False, is_blacklisted=False).exclude(statut='desactive').exclude(email="")
             if campaign.criteria == 'femme_de_menage':
                 recipients = recipients.filter(poste='femme_menage')
             elif campaign.criteria == 'garde_malade':

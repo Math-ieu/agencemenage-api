@@ -249,7 +249,17 @@ class AgentSerializer(serializers.ModelSerializer):
     def update(self, instance, validated_data):
         request = self.context.get('request')
         experiences_data = self._get_experiences_data(request) if request else None
-        
+
+        # If statut is explicitly changed away from 'blacklist' without sending is_blacklisted,
+        # clear is_blacklisted so Agent.save() does not force statut back to 'blacklist'.
+        if (
+            'statut' in validated_data
+            and validated_data['statut'] != 'blacklist'
+            and 'is_blacklisted' not in validated_data
+            and instance.is_blacklisted
+        ):
+            validated_data['is_blacklisted'] = False
+
         instance = super().update(instance, validated_data)
         
         # If experiences_json was passed (even empty list), we sync them.

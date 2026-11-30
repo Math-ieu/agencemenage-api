@@ -1278,7 +1278,7 @@ class CommandeAirbnbViewSet(viewsets.ModelViewSet):
             is_archived=False,
             is_blacklisted=False,
             poste='femme_menage',
-        ).exclude(statut__in=['blacklist', 'stand_by', 'en_conge', 'malade'])
+        ).exclude(statut__in=['blacklist', 'stand_by', 'en_conge', 'malade', 'desactive'])
 
         agent_ids = list(agents.values_list('id', flat=True))
         all_conflicts = _find_agent_conflicts(

@@ -14,6 +14,7 @@ class Agent(models.Model):
         ('stand_by', 'Stand by'),
         ('en_conge', 'En congé'),
         ('malade', 'Malade'),
+        ('desactive', 'Désactivé'),
     ]
 
     POSTE_CHOICES = [
@@ -180,7 +181,7 @@ class Agent(models.Model):
             self.standby_until = None
                 
         # Now set disponibilite_intervention
-        if self.statut in ['blacklist', 'stand_by', 'en_conge', 'malade']:
+        if self.statut in ['blacklist', 'stand_by', 'en_conge', 'malade', 'desactive']:
             self.disponibilite_intervention = 'non_disponible'
         else:
             # Check for active mission: confiremee or en_cours
