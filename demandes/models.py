@@ -85,7 +85,7 @@ class Demande(models.Model):
         (VIREMENT_ESPECES, 'Virement / Espèces'),
         (ESPECES, 'Espèces'),
         (CARTE, 'Carte bancaire'),
-        (VIREMENT, 'Par virement (Ancien)'),
+        (VIREMENT, 'Par virement'),
         (CHEQUE, 'Par chèque'),
         (AGENCE, 'À l\'agence'),
         (SUR_PLACE, 'Sur place'),
