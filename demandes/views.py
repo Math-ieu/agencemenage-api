@@ -2,6 +2,7 @@ from rest_framework import viewsets, status, filters
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated, AllowAny, BasePermission
+from rest_framework.views import APIView
 from django_filters.rest_framework import DjangoFilterBackend
 from django.core.files.base import ContentFile
 from django.http import FileResponse, Http404
@@ -97,6 +98,93 @@ class DemandeViewSet(viewsets.ModelViewSet):
         if self.action == 'list':
             return DemandeListSerializer
         return DemandeSerializer
+
+    @action(detail=False, methods=['get'], url_path='export-csv')
+    def export_provenance_csv(self, request):
+        """
+        Exporte les réservations filtrées en CSV avec leur provenance marketing
+        (ID unique, Source, Campagne, Support, Première & Dernière source, IDs techniques non publics).
+        """
+        import csv
+        import io
+        from django.http import HttpResponse
+        from accounts.permissions import AIRBNB_ONLY_ROLES
+
+        role = getattr(request.user, 'role', None)
+        if role in AIRBNB_ONLY_ROLES:
+            return Response(
+                {'detail': "Vous n'avez pas l'autorisation d'exporter les réservations."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        qs = self.filter_queryset(self.get_queryset()).select_related('client')[:5000]
+
+        def _safe_csv_cell(val) -> str:
+            text = '' if val is None else str(val)
+            # Protection contre l'injection de formules CSV (Excel/Sheets)
+            if text and text[0] in ('=', '+', '-', '@', '\t', '\r'):
+                return "'" + text
+            return text
+
+        buf = io.StringIO()
+        writer = csv.writer(buf, delimiter=';')
+        writer.writerow([
+            'ID réservation',
+            'Date création',
+            'Client',
+            'Téléphone',
+            'Ville',
+            'Service',
+            'Segment',
+            'Statut',
+            'Montant (MAD)',
+            'Source marketing',
+            'Campagne',
+            'Support publicitaire',
+            'Première source',
+            'Dernière source',
+            "Page d'arrivée",
+            'Site référent',
+            'GCLID',
+            'GBRAID',
+            'WBRAID',
+            'FBCLID',
+        ])
+
+        for d in qs:
+            attr = d.marketing_attribution if isinstance(d.marketing_attribution, dict) else {}
+            tech = attr.get('technical_ids') if isinstance(attr.get('technical_ids'), dict) else {}
+            client_name = d.client.display_name if d.client else ''
+            client_phone = d.client.phone if d.client else ''
+            client_city = d.client.city if d.client else ''
+            writer.writerow([
+                _safe_csv_cell(d.pk),
+                _safe_csv_cell(d.created_at.strftime('%Y-%m-%d %H:%M') if d.created_at else ''),
+                _safe_csv_cell(client_name),
+                _safe_csv_cell(client_phone),
+                _safe_csv_cell(client_city),
+                _safe_csv_cell(d.service),
+                _safe_csv_cell(d.segment),
+                _safe_csv_cell(d.statut),
+                _safe_csv_cell(d.prix if d.prix is not None else 'Sur devis'),
+                _safe_csv_cell(attr.get('source_label') or 'Inconnue'),
+                _safe_csv_cell(attr.get('campaign') or attr.get('utm_campaign') or ''),
+                _safe_csv_cell(attr.get('medium') or attr.get('utm_medium') or ''),
+                _safe_csv_cell(attr.get('first_source_label') or ''),
+                _safe_csv_cell(attr.get('last_source_label') or ''),
+                _safe_csv_cell(attr.get('landing_url') or ''),
+                _safe_csv_cell(attr.get('referrer') or ''),
+                _safe_csv_cell(tech.get('gclid') or ''),
+                _safe_csv_cell(tech.get('gbraid') or ''),
+                _safe_csv_cell(tech.get('wbraid') or ''),
+                _safe_csv_cell(tech.get('fbclid') or ''),
+            ])
+
+        content = '\ufeff' + buf.getvalue()
+        response = HttpResponse(content, content_type='text/csv; charset=utf-8')
+        response['Content-Disposition'] = 'attachment; filename="reservations_provenance_marketing.csv"'
+        response['Cache-Control'] = 'private, no-store'
+        return response
 
     def perform_create(self, serializer):
         serializer.save(assigned_to=self.request.user, created_by=self.request.user)
@@ -338,6 +426,15 @@ class DemandeViewSet(viewsets.ModelViewSet):
             'Statut besoin',
             'Statut paiement',
             'Motif',
+            'Source marketing',
+            'Campagne',
+            'Support publicitaire',
+            'Première source',
+            'Dernière source',
+            'GCLID',
+            'GBRAID',
+            'WBRAID',
+            'FBCLID',
         ])
 
         statut_display_map = dict(Demande.STATUT_CHOICES)
@@ -350,6 +447,8 @@ class DemandeViewSet(viewsets.ModelViewSet):
             profile = d.profils_envoyes.order_by('id').first()
             profil_name = profile.full_name if profile else ''
             motif = d.avis_annulation if d.statut == Demande.ANNULE else ''
+            attr = d.marketing_attribution if isinstance(d.marketing_attribution, dict) else {}
+            tech = attr.get('technical_ids') if isinstance(attr.get('technical_ids'), dict) else {}
 
             writer.writerow([sanitize_csv_cell(c) for c in [
                 f'#{d.id}',
@@ -361,6 +460,15 @@ class DemandeViewSet(viewsets.ModelViewSet):
                 statut_display_map.get(d.statut, d.statut or ''),
                 paiement_display_map.get(d.statut_paiement, d.statut_paiement or ''),
                 motif,
+                attr.get('source_label') or 'Inconnue',
+                attr.get('campaign') or attr.get('utm_campaign') or '',
+                attr.get('medium') or attr.get('utm_medium') or '',
+                attr.get('first_source_label') or '',
+                attr.get('last_source_label') or '',
+                tech.get('gclid') or '',
+                tech.get('gbraid') or '',
+                tech.get('wbraid') or '',
+                tech.get('fbclid') or '',
             ]])
 
         return response
@@ -1971,16 +2079,48 @@ class DemandeViewSet(viewsets.ModelViewSet):
 
 
 class PublicDemandeCreateView(viewsets.GenericViewSet):
-    """Endpoint public pour créer une demande depuis le site web."""
+    """Endpoint public pour créer une demande depuis le site web (avec idempotence atomique)."""
     permission_classes = [AllowAny]
     serializer_class = PublicDemandeCreateSerializer
     throttle_scope = 'public_write'
 
     def create(self, request):
-        serializer = self.get_serializer(data=request.data)
+        from django.db import IntegrityError
+        from .validators_v6 import extract_idempotency_key
+
+        payload = request.data.copy() if hasattr(request.data, 'copy') else (dict(request.data) if isinstance(request.data, dict) else {})
+        try:
+            idem_key = extract_idempotency_key(request, payload)
+        except ValueError as exc:
+            return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+        if idem_key:
+            existing = Demande.objects.filter(idempotency_key=idem_key).first()
+            if existing:
+                return Response(
+                    {'id': existing.pk, 'statut': existing.statut, 'idempotent_replay': True},
+                    status=status.HTTP_200_OK,
+                )
+            payload['idempotency_key'] = idem_key
+
+        serializer = self.get_serializer(data=payload)
         serializer.is_valid(raise_exception=True)
-        demande = serializer.save()
-        return Response({'id': demande.pk, 'statut': demande.statut}, status=status.HTTP_201_CREATED)
+        try:
+            demande = serializer.save()
+        except IntegrityError:
+            if idem_key:
+                existing = Demande.objects.filter(idempotency_key=idem_key).first()
+                if existing:
+                    return Response(
+                        {'id': existing.pk, 'statut': existing.statut, 'idempotent_replay': True},
+                        status=status.HTTP_200_OK,
+                    )
+            raise
+
+        return Response(
+            {'id': demande.pk, 'statut': demande.statut, 'idempotent_replay': False},
+            status=status.HTTP_201_CREATED,
+        )
 
 
 class DocumentViewSet(viewsets.ModelViewSet):
@@ -2683,16 +2823,63 @@ class FeteReligieuseViewSet(viewsets.ModelViewSet):
 
 
 class PublicContactLeadCreateView(viewsets.GenericViewSet):
-    """Endpoint public (sans auth) pour enregistrer un lead / contact depuis le site web."""
+    """Endpoint public (sans auth) pour enregistrer un lead / contact / SAV / candidature avec idempotence."""
     permission_classes = [AllowAny]
     serializer_class = PublicContactLeadCreateSerializer
     throttle_scope = 'public_write'
 
     def create(self, request):
-        serializer = self.get_serializer(data=request.data)
+        from django.db import IntegrityError
+        from .validators_v6 import extract_idempotency_key
+
+        payload = request.data.copy() if hasattr(request.data, 'copy') else (dict(request.data) if isinstance(request.data, dict) else {})
+        try:
+            idem_key = extract_idempotency_key(request, payload)
+        except ValueError as exc:
+            return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+        if idem_key:
+            existing = ContactLead.objects.filter(idempotency_key=idem_key).first()
+            if existing:
+                return Response(
+                    {
+                        'id': existing.pk,
+                        'statut': existing.statut,
+                        'is_commercial_lead': existing.is_commercial_lead,
+                        'idempotent_replay': True,
+                    },
+                    status=status.HTTP_200_OK,
+                )
+            payload['idempotency_key'] = idem_key
+
+        serializer = self.get_serializer(data=payload)
         serializer.is_valid(raise_exception=True)
-        lead = serializer.save()
-        return Response({'id': lead.pk, 'statut': lead.statut}, status=status.HTTP_201_CREATED)
+        try:
+            lead = serializer.save()
+        except IntegrityError:
+            if idem_key:
+                existing = ContactLead.objects.filter(idempotency_key=idem_key).first()
+                if existing:
+                    return Response(
+                        {
+                            'id': existing.pk,
+                            'statut': existing.statut,
+                            'is_commercial_lead': existing.is_commercial_lead,
+                            'idempotent_replay': True,
+                        },
+                        status=status.HTTP_200_OK,
+                    )
+            raise
+
+        return Response(
+            {
+                'id': lead.pk,
+                'statut': lead.statut,
+                'is_commercial_lead': lead.is_commercial_lead,
+                'idempotent_replay': False,
+            },
+            status=status.HTTP_201_CREATED,
+        )
 
 
 class ContactLeadViewSet(viewsets.ModelViewSet):
@@ -2750,6 +2937,16 @@ class ContactLeadViewSet(viewsets.ModelViewSet):
 
         with transaction.atomic():
             lead = ContactLead.objects.select_for_update().get(pk=target_obj.pk)
+            if lead.segment == ContactLead.CANDIDAT or lead.channel == ContactLead.CHANNEL_RECRUITMENT:
+                return Response(
+                    {'detail': 'Une candidature recrutement ne peut pas être convertie en demande commerciale.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if lead.segment == ContactLead.SAV or lead.channel == ContactLead.CHANNEL_SAV:
+                return Response(
+                    {'detail': 'Une demande de service client (SAV) ne peut pas être convertie en demande commerciale.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
             if lead.converted_demande_id:
                 return Response(
                     {
@@ -2854,7 +3051,29 @@ class ContactLeadViewSet(viewsets.ModelViewSet):
                 'utm_content': lead.utm_content,
                 'utm_term': lead.utm_term,
                 'gclid': lead.gclid,
+                'gbraid': lead.gbraid,
+                'wbraid': lead.wbraid,
+                'fbclid': lead.fbclid,
+                'referrer': lead.referrer,
             }
+
+            from .attribution import normalize_marketing_attribution
+            transferred_attr = lead.marketing_attribution or normalize_marketing_attribution(
+                {},
+                fallback_fields={
+                    'utm_source': lead.utm_source,
+                    'utm_medium': lead.utm_medium,
+                    'utm_campaign': lead.utm_campaign,
+                    'utm_content': lead.utm_content,
+                    'utm_term': lead.utm_term,
+                    'gclid': lead.gclid,
+                    'gbraid': lead.gbraid,
+                    'wbraid': lead.wbraid,
+                    'fbclid': lead.fbclid,
+                    'landing_url': lead.landing_url,
+                    'referrer': lead.referrer,
+                },
+            )
 
             demande = Demande.objects.create(
                 client=client,
@@ -2868,6 +3087,7 @@ class ContactLeadViewSet(viewsets.ModelViewSet):
                 source=Demande.SITE,
                 mode_paiement=Demande.VIREMENT,
                 identification_statut=id_statut,
+                marketing_attribution=transferred_attr,
                 potential_duplicate_client=potential_duplicate,
                 assigned_to=assignee,
                 created_by=request.user,
@@ -2903,3 +3123,182 @@ class ContactLeadViewSet(viewsets.ModelViewSet):
                 },
                 status=status.HTTP_201_CREATED,
             )
+
+
+class PublicPricingQuoteView(APIView):
+    """
+    Endpoint public (POST) calculant le tarif officiel V6 RC3 côté serveur
+    (194 zones, calendrier Africa/Casablanca, Standard/Abonnement/Grand/Bureaux HT).
+    """
+    permission_classes = [AllowAny]
+    authentication_classes = []
+
+    def post(self, request, *args, **kwargs):
+        from .pricing_engine import (
+            PricingValidationError,
+            apply_promo_to_v6_quote,
+            calculate_v6_pricing,
+        )
+        from marketing.validators import validate_promo_for_booking
+
+        data = request.data if isinstance(request.data, dict) else {}
+        try:
+            quote = calculate_v6_pricing(
+                service=data.get("service", ""),
+                mode=data.get("mode") or data.get("frequency") or "once",
+                city=data.get("city") or data.get("ville") or "",
+                zone_id=data.get("zone_id") or data.get("zone") or data.get("locationChoice") or data.get("quartier") or "",
+                people=data.get("people") if data.get("people") is not None else data.get("cleaners"),
+                hours=data.get("hours") if data.get("hours") is not None else data.get("duration"),
+                start_date=data.get("date") or data.get("start_date") or data.get("date_intervention"),
+                scheduling_type=data.get("scheduling_type") or data.get("timeType") or "",
+                fixed_time=data.get("fixed_time") or data.get("fixedTime") or data.get("heure_intervention") or "",
+                frequency_per_week=data.get("frequency_per_week") if data.get("frequency_per_week") is not None else data.get("frequencyPerWeek"),
+                weekdays=data.get("weekdays") if data.get("weekdays") is not None else data.get("days"),
+                products=bool(data.get("products", False)),
+                cloths=bool(data.get("cloths", False)),
+                grand_enabled=bool(data.get("grand_enabled", data.get("grandEnabled", False))),
+                grand_people=data.get("grand_people") if data.get("grand_people") is not None else data.get("grandPeople"),
+                grand_hours=data.get("grand_hours") if data.get("grand_hours") is not None else data.get("grandHours"),
+                grand_months=data.get("grand_months") or data.get("grandMonths") or "recurring",
+                segment=data.get("segment", ""),
+            )
+        except PricingValidationError as exc:
+            return Response(
+                {"detail": exc.message, "field": exc.field},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        promo_code_raw = str(data.get("promo_code") or "").strip()
+        if promo_code_raw and not quote.get("is_devis"):
+            promo_result = validate_promo_for_booking(
+                promo_code_raw,
+                segment=data.get("segment") or ("entreprise" if quote.get("service_code") == "menage_bureaux" else "particulier"),
+                service=data.get("service", ""),
+                phone=data.get("phone", ""),
+                city=data.get("city") or data.get("ville") or "",
+                booking_mode=quote.get("mode", ""),
+                order_amount=quote.get("labor_eligible_for_promo"),
+            )
+            if not promo_result["valid"]:
+                return Response(
+                    {"detail": promo_result["message"], "promo_code": promo_result["message"], "reason_code": promo_result["reason_code"]},
+                    status=promo_result["status_code"],
+                )
+            quote = apply_promo_to_v6_quote(quote, promo_result["promo"])
+
+        return Response(quote, status=status.HTTP_200_OK)
+
+
+class PublicAttachmentUploadView(APIView):
+    """
+    Endpoint public sécurisé pour déposer une ou plusieurs pièces jointes privées
+    (Fin de chantier, Post-sinistre, CV Recrutement, Contact/SAV).
+    - Validation stricte : extension, taille, nombre max, MIME réel (magic bytes), scan antivirus.
+    - Stockage sous préfixe privé UUID (`private_uploads/...`), AUCUNE URL publique renvoyée.
+    """
+    permission_classes = [AllowAny]
+    authentication_classes = []
+    throttle_scope = 'public_write'
+
+    def post(self, request, *args, **kwargs):
+        from django.core.files.storage import default_storage
+        from .models import PrivateAttachment
+        from .upload_security import (
+            AttachmentSecurityError,
+            get_attachment_profile,
+            validate_uploaded_file,
+        )
+
+        form_type = request.data.get('form_type') or request.query_params.get('form_type') or ''
+        try:
+            profile = get_attachment_profile(form_type)
+        except AttachmentSecurityError as exc:
+            return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+        files = request.FILES.getlist('files') or request.FILES.getlist('file')
+        if not files:
+            return Response(
+                {'detail': 'Veuillez sélectionner au moins un fichier à envoyer.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if len(files) > profile.max_files:
+            return Response(
+                {
+                    'detail': f"Vous pouvez envoyer au maximum {profile.max_files} fichier(s) pour ce formulaire."
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        validated_items = []
+        for f in files:
+            try:
+                validated_items.append(validate_uploaded_file(f, profile.code))
+            except AttachmentSecurityError as exc:
+                return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+        created = []
+        for item in validated_items:
+            saved_path = default_storage.save(item['storage_path'], ContentFile(item['content']))
+            att = PrivateAttachment.objects.create(
+                form_type=profile.code,
+                storage_path=saved_path,
+                original_name=item['original_name'],
+                mime_type=item['real_mime'],
+                size_bytes=item['size_bytes'],
+                scan_status='clean',
+                scan_engine=item['scan_engine'],
+                expires_at=item['expires_at'],
+            )
+            created.append({
+                'id': str(att.id),
+                'form_type': att.form_type,
+                'original_name': att.original_name,
+                'mime_type': att.mime_type,
+                'size_bytes': att.size_bytes,
+                'expires_at': att.expires_at.isoformat(),
+            })
+
+        return Response({'attachments': created}, status=status.HTTP_201_CREATED)
+
+
+class PrivateAttachmentDownloadView(APIView):
+    """
+    Téléchargement privé authentifié (JWT + RBAC) d'une pièce jointe de formulaire.
+    Bloque tout accès anonyme (401) et tout rôle non autorisé (403).
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, attachment_id, *args, **kwargs):
+        from django.core.files.storage import default_storage
+        from accounts.permissions import AIRBNB_ONLY_ROLES
+        from .models import PrivateAttachment
+
+        role = getattr(request.user, 'role', None)
+        if role in AIRBNB_ONLY_ROLES:
+            return Response(
+                {'detail': "Vous n'avez pas l'autorisation d'accéder à cette pièce jointe."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        att = PrivateAttachment.objects.filter(id=attachment_id).first()
+        if not att:
+            raise Http404("Pièce jointe introuvable.")
+
+        if att.expires_at and att.expires_at < timezone.now():
+            return Response(
+                {'detail': "Ce document a expiré et n'est plus disponible."},
+                status=status.HTTP_410_GONE,
+            )
+
+        if not default_storage.exists(att.storage_path):
+            raise Http404("Fichier introuvable sur le stockage.")
+
+        file_obj = default_storage.open(att.storage_path, 'rb')
+        safe_name = os.path.basename(att.original_name).replace('"', '_').replace('\r', '').replace('\n', '')
+        response = FileResponse(file_obj, content_type=att.mime_type or 'application/octet-stream')
+        response['X-Content-Type-Options'] = 'nosniff'
+        response['Content-Security-Policy'] = "default-src 'none'; sandbox"
+        response['Cache-Control'] = 'private, no-store'
+        response['Content-Disposition'] = f'attachment; filename="{safe_name}"'
+        return response

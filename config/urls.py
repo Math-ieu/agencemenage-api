@@ -19,7 +19,8 @@ from clients.views import ClientViewSet
 from agents.views import AgentViewSet
 from demandes.views import (
     DemandeViewSet, PublicDemandeCreateView, AuditLogViewSet, DocumentViewSet,
-    AppNotificationViewSet, FeteReligieuseViewSet, ContactLeadViewSet, PublicContactLeadCreateView
+    AppNotificationViewSet, FeteReligieuseViewSet, ContactLeadViewSet, PublicContactLeadCreateView,
+    PublicPricingQuoteView, PublicAttachmentUploadView, PrivateAttachmentDownloadView
 )
 from missions.views import MissionViewSet
 from finance.views import FactureViewSet, PaiementViewSet, EntreeCaisseViewSet
@@ -27,7 +28,7 @@ from feedback.views import FeedbackViewSet
 from blog.views import CategoryViewSet, PostViewSet
 from media.views import MediaFileView
 from marketing.views import PublicPromoCodeValidateView
-from site_settings.views import SiteConfigPublicView
+from site_settings.views import SiteConfigPublicView, PublicZonesView
 
 
 # Router
@@ -64,6 +65,13 @@ urlpatterns = [
     path('api/public/jours-feries', FeteReligieuseViewSet.as_view({'get': 'list'}), name='public_jours_feries_no_slash'),
     path('api/public/site-config/', SiteConfigPublicView.as_view(), name='public_site_config'),
     path('api/public/site-config', SiteConfigPublicView.as_view(), name='public_site_config_no_slash'),
+    path('api/public/zones/', PublicZonesView.as_view(), name='public_zones'),
+    path('api/public/zones', PublicZonesView.as_view(), name='public_zones_no_slash'),
+    path('api/public/pricing/quote/', PublicPricingQuoteView.as_view(), name='public_pricing_quote'),
+    path('api/public/pricing/quote', PublicPricingQuoteView.as_view(), name='public_pricing_quote_no_slash'),
+    path('api/public/attachments/', PublicAttachmentUploadView.as_view(), name='public_attachment_upload'),
+    path('api/public/attachments', PublicAttachmentUploadView.as_view(), name='public_attachment_upload_no_slash'),
+    path('api/attachments/<uuid:attachment_id>/download/', PrivateAttachmentDownloadView.as_view(), name='private_attachment_download'),
 
     # API routes
     path('api/', include(router.urls)),

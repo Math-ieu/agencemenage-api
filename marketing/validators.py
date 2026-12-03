@@ -2,7 +2,7 @@ import unicodedata
 from decimal import Decimal, InvalidOperation
 from django.utils import timezone
 
-from .serializers import FORBIDDEN_DEMO_PROMO_CODES
+from .serializers import FORBIDDEN_DEMO_PROMO_CODES, is_forbidden_demo_promo_code
 
 
 def _normalize_text(value: str) -> str:
@@ -88,7 +88,7 @@ def validate_promo_for_booking(
         return _fail(400, "empty_code", "Veuillez saisir un code promo.")
 
     # Strict rejection of demo codes (case-insensitive), regardless of DB state
-    if code_str.upper() in FORBIDDEN_DEMO_PROMO_CODES:
+    if is_forbidden_demo_promo_code(code_str):
         return _fail(
             400,
             "demo_code",
@@ -99,7 +99,7 @@ def validate_promo_for_booking(
     parsed_amount = None
     if order_amount is not None:
         if isinstance(order_amount, bool):
-            return _fail(400, "invalid_order_amount", "Le montant de commande fourni est invalide.")
+            return _fail(400, "invalid_order_amount", "Impossible de vérifier ce code pour le moment. Veuillez vérifier votre demande.")
         amount_str = str(order_amount).strip()
         if amount_str != "":
             try:
@@ -108,13 +108,13 @@ def validate_promo_for_booking(
                 return _fail(
                     400,
                     "invalid_order_amount",
-                    "Le montant de commande fourni est invalide.",
+                    "Impossible de vérifier ce code pour le moment. Veuillez vérifier votre demande.",
                 )
             if not parsed_amount.is_finite() or parsed_amount < 0:
                 return _fail(
                     400,
                     "invalid_order_amount",
-                    "Le montant de commande fourni est invalide.",
+                    "Impossible de vérifier ce code pour le moment. Veuillez vérifier votre demande.",
                 )
 
     if promo is None:
@@ -256,6 +256,7 @@ def validate_promo_for_booking(
         "plafond_reduction": float(promo.plafond_reduction) if promo.plafond_reduction is not None else None,
         "minimum_commande": float(promo.minimum_commande) if promo.minimum_commande is not None else None,
         "cumulable": bool(promo.cumulable),
+        "applies_to_transport": False,
         "message": "Code promo valide !",
     }
     return {

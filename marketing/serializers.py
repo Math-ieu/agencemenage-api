@@ -1,7 +1,14 @@
 from rest_framework import serializers
 from .models import PromoCode, CommercialGesture, Campaign
 
-FORBIDDEN_DEMO_PROMO_CODES = {"DEMO-BF26", "DEMO-NY27"}
+FORBIDDEN_DEMO_PROMO_CODES = {"DEMO", "DEMO10", "DEMO-BF26", "DEMO-NY27"}
+
+
+def is_forbidden_demo_promo_code(code: str) -> bool:
+    normalized = (code or "").strip().upper()
+    return bool(normalized) and (
+        normalized in FORBIDDEN_DEMO_PROMO_CODES or normalized.startswith("DEMO")
+    )
 
 
 class PromoCodeSerializer(serializers.ModelSerializer):
@@ -11,9 +18,9 @@ class PromoCodeSerializer(serializers.ModelSerializer):
 
     def validate_code(self, value):
         cleaned = (value or "").strip()
-        if cleaned.upper() in FORBIDDEN_DEMO_PROMO_CODES:
+        if is_forbidden_demo_promo_code(cleaned):
             raise serializers.ValidationError(
-                "Les codes de démonstration (DEMO-BF26, DEMO-NY27) sont interdits et ne peuvent pas être utilisés en production."
+                "Ce code ne peut pas être enregistré : les codes d'essai commençant par DEMO ne sont pas autorisés."
             )
         return cleaned
 
@@ -48,11 +55,11 @@ class PromoCodeSerializer(serializers.ModelSerializer):
     def validate(self, attrs):
         code = attrs.get("code", getattr(self.instance, "code", ""))
         cleaned_code = (code or "").strip()
-        if cleaned_code.upper() in FORBIDDEN_DEMO_PROMO_CODES:
+        if is_forbidden_demo_promo_code(cleaned_code):
             raise serializers.ValidationError({
                 "code": (
-                    "Les codes de démonstration (DEMO-BF26, DEMO-NY27) sont interdits "
-                    "et ne peuvent pas être utilisés en production."
+                    "Ce code ne peut pas être enregistré : les codes d'essai "
+                    "commençant par DEMO ne sont pas autorisés."
                 )
             })
         return attrs

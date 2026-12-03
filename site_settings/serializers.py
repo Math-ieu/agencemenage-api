@@ -5,9 +5,17 @@ from django.utils import timezone
 from rest_framework import serializers
 
 from .models import SiteConfig, DEFAULT_MARRAKECH_SERVICES, default_marrakech_services
+from .zones import default_zones_referentiel, validate_zones_referentiel
 
 
-FORBIDDEN_DEMO_PROMO_CODES = {"DEMO-BF26", "DEMO-NY27"}
+FORBIDDEN_DEMO_PROMO_CODES = {"DEMO", "DEMO10", "DEMO-BF26", "DEMO-NY27"}
+
+
+def is_forbidden_demo_promo_code(code: str) -> bool:
+    normalized = (code or "").strip().upper()
+    return bool(normalized) and (
+        normalized in FORBIDDEN_DEMO_PROMO_CODES or normalized.startswith("DEMO")
+    )
 CASABLANCA_TZ = ZoneInfo("Africa/Casablanca")
 ALLOWED_TARGET_HOSTS = {"agencemenage.ma", "www.agencemenage.ma"}
 
@@ -36,7 +44,7 @@ def _compute_active_promo_banner(obj):
         return None
 
     code = (obj.promo_banner_code or "").strip()
-    if not code or code.upper() in FORBIDDEN_DEMO_PROMO_CODES:
+    if not code or is_forbidden_demo_promo_code(code):
         return None
 
     now = timezone.now()
@@ -177,6 +185,14 @@ class SiteConfigSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("promo_banner_services doit être une liste.")
         return value
 
+    def validate_zones_referentiel(self, value):
+        if value is None or value == {}:
+            return default_zones_referentiel()
+        try:
+            return validate_zones_referentiel(value)
+        except ValueError as exc:
+            raise serializers.ValidationError(str(exc))
+
     def validate(self, attrs):
         enabled = attrs.get(
             "promo_banner_enabled",
@@ -188,12 +204,12 @@ class SiteConfigSerializer(serializers.ModelSerializer):
         )
         code_clean = (code or "").strip()
 
-        if code_clean.upper() in FORBIDDEN_DEMO_PROMO_CODES:
+        if is_forbidden_demo_promo_code(code_clean):
             if enabled or "promo_banner_code" in attrs:
                 raise serializers.ValidationError({
                     "promo_banner_code": (
-                        "Les codes de démonstration (DEMO-BF26, DEMO-NY27) sont interdits "
-                        "et ne peuvent pas être activés en production."
+                        "Ce code ne peut pas être affiché sur le site : "
+                        "veuillez renseigner un vrai code promotionnel."
                     )
                 })
 

@@ -52,14 +52,17 @@ class MediaFileView(APIView):
         return file_path.startswith(PUBLIC_MEDIA_PREFIXES)
 
     def _authorize_private_access(self, request, file_path: str):
-        sig = request.query_params.get('sig', '')
-        if sig and verify_media_signature(file_path, sig):
-            return None
+        # Les pièces jointes privées des formulaires (`private_uploads/`) exigent toujours
+        # une authentification JWT + contrôle de rôle (jamais d'accès public par signature).
+        if not file_path.startswith('private_uploads/'):
+            sig = request.query_params.get('sig', '')
+            if sig and verify_media_signature(file_path, sig):
+                return None
 
         auth_result = CookieJWTAuthentication().authenticate(request)
         if not auth_result:
             return Response(
-                {'detail': 'Authentification requise pour accéder à ce document.'},
+                {'detail': 'Veuillez vous connecter pour accéder à ce document.'},
                 status=status.HTTP_401_UNAUTHORIZED,
             )
 
@@ -69,6 +72,7 @@ class MediaFileView(APIView):
             return None
 
         if file_path.startswith((
+            'private_uploads/',
             'agents/cin/',
             'agents/fiches_antropometriques/',
             'agents/attestations/',
@@ -76,7 +80,7 @@ class MediaFileView(APIView):
             'missions/',
         )):
             if role in AIRBNB_ONLY_ROLES:
-                return Response({'detail': 'Accès refusé.'}, status=status.HTTP_403_FORBIDDEN)
+                return Response({'detail': "Vous n'avez pas l'autorisation d'accéder à ce document."}, status=status.HTTP_403_FORBIDDEN)
             return None
 
         return None

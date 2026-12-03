@@ -280,6 +280,13 @@ class RoleBasedPermission(permissions.BasePermission):
             if action == 'export_csv':
                 return has_perm('exporter_historique_csv') or has_perm('consulter_historique_global')
 
+            if action == 'export_provenance_csv':
+                return (
+                    has_perm('exporter_historique_csv')
+                    or has_perm('consulter_historique_global')
+                    or has_perm('consulter_demandes')
+                )
+
             if action == 'sync_workflow':
                 return (
                     has_perm('consulter_dashboard') or

@@ -1,3 +1,4 @@
+import uuid
 from datetime import timedelta
 from django.db import models
 from django.conf import settings
@@ -237,6 +238,23 @@ class Demande(models.Model):
     note_commercial = models.TextField(blank=True)
     note_operationnel = models.TextField(blank=True)
     avis_annulation = models.TextField(blank=True)
+
+    # Clé d'idempotence (V6 RC3 — empêche tout doublon en cas de double-clic ou relance)
+    idempotency_key = models.CharField(
+        max_length=128,
+        null=True,
+        blank=True,
+        unique=True,
+        db_index=True,
+        verbose_name="Clé d'idempotence",
+    )
+
+    # Provenance marketing (tracking.md — source classifiée, campagne, 1re/dernière source, IDs techniques non publics)
+    marketing_attribution = models.JSONField(
+        default=dict,
+        blank=True,
+        verbose_name="Provenance marketing",
+    )
 
     # Meta
     created_at = models.DateTimeField(auto_now_add=True)
@@ -797,17 +815,27 @@ class ContactLead(models.Model):
 
     ENTREPRISE = 'entreprise'
     PARTICULIER = 'particulier'
+    SAV = 'sav'
+    CANDIDAT = 'candidat'
     SEGMENT_CHOICES = [
         (ENTREPRISE, 'Entreprise'),
         (PARTICULIER, 'Particulier'),
+        (SAV, 'Client existant / SAV'),
+        (CANDIDAT, 'Candidat / Recrutement'),
     ]
 
     CHANNEL_B2B_MODAL = 'b2b_quote_modal'
     CHANNEL_CONTACT_FORM = 'contact_form'
+    CHANNEL_SAV = 'sav_form'
+    CHANNEL_RECRUITMENT = 'recruitment_form'
+    CHANNEL_AIRBNB = 'airbnb_form'
     CHANNEL_OTHER = 'other'
     CHANNEL_CHOICES = [
         (CHANNEL_B2B_MODAL, 'Modale Devis Entreprise'),
         (CHANNEL_CONTACT_FORM, 'Formulaire Contact'),
+        (CHANNEL_SAV, 'Service Client / SAV'),
+        (CHANNEL_RECRUITMENT, 'Candidature Recrutement'),
+        (CHANNEL_AIRBNB, 'Demande Airbnb'),
         (CHANNEL_OTHER, 'Autre'),
     ]
 
@@ -819,19 +847,38 @@ class ContactLead(models.Model):
     email = models.EmailField(blank=True, default='')
     city = models.CharField(max_length=150, blank=True, default='')
     service = models.CharField(max_length=150, blank=True, default='')
+    booking_reference = models.CharField(
+        max_length=80,
+        blank=True,
+        default='',
+        verbose_name="Référence de réservation (SAV)",
+    )
     notes = models.TextField(blank=True, default='')
+    idempotency_key = models.CharField(
+        max_length=128,
+        null=True,
+        blank=True,
+        unique=True,
+        db_index=True,
+        verbose_name="Clé d'idempotence",
+    )
 
     statut = models.CharField(max_length=30, choices=STATUT_CHOICES, default=NOUVEAU, db_index=True)
     commercial_notes = models.TextField(blank=True, default='')
 
     source_page = models.CharField(max_length=150, blank=True, default='')
     landing_url = models.CharField(max_length=500, blank=True, default='')
+    referrer = models.CharField(max_length=500, blank=True, default='')
     utm_source = models.CharField(max_length=150, blank=True, default='')
     utm_medium = models.CharField(max_length=150, blank=True, default='')
     utm_campaign = models.CharField(max_length=150, blank=True, default='')
     utm_content = models.CharField(max_length=150, blank=True, default='')
     utm_term = models.CharField(max_length=150, blank=True, default='')
     gclid = models.CharField(max_length=255, blank=True, default='')
+    gbraid = models.CharField(max_length=255, blank=True, default='')
+    wbraid = models.CharField(max_length=255, blank=True, default='')
+    fbclid = models.CharField(max_length=255, blank=True, default='')
+    marketing_attribution = models.JSONField(default=dict, blank=True, verbose_name="Provenance marketing")
 
     assigned_to = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -861,8 +908,58 @@ class ContactLead(models.Model):
         verbose_name = 'Lead / Contact'
         verbose_name_plural = 'Leads & Contacts'
 
+    @property
+    def is_commercial_lead(self) -> bool:
+        """Retourne False pour les candidatures recrutement et demandes SAV (hors acquisition commerciale)."""
+        return (
+            self.segment not in (self.CANDIDAT, self.SAV)
+            and self.channel not in (self.CHANNEL_RECRUITMENT, self.CHANNEL_SAV)
+        )
+
     def __str__(self):
         return f"{self.entity_name} — {self.service or self.get_channel_display()} ({self.get_statut_display()})"
+
+
+class PrivateAttachment(models.Model):
+    """
+    Pièce jointe privée soumise via un formulaire (Chantier, Post-sinistre, CV Recrutement, Contact).
+    Stockage strictement privé sous `private_uploads/...` (aucune URL publique),
+    nommage aléatoire UUID, contrôle MIME réel, scan antivirus et date d'expiration.
+    """
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    form_type = models.CharField(max_length=40, db_index=True)
+    storage_path = models.CharField(max_length=500, unique=True)
+    original_name = models.CharField(max_length=200)
+    mime_type = models.CharField(max_length=120)
+    size_bytes = models.PositiveIntegerField()
+    scan_status = models.CharField(max_length=30, default='clean')
+    scan_engine = models.CharField(max_length=60, blank=True, default='')
+
+    demande = models.ForeignKey(
+        Demande,
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name='private_attachments',
+    )
+    contact_lead = models.ForeignKey(
+        ContactLead,
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name='private_attachments',
+    )
+
+    expires_at = models.DateTimeField(db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        verbose_name = 'Pièce jointe privée'
+        verbose_name_plural = 'Pièces jointes privées'
+
+    def __str__(self):
+        return f"[{self.form_type}] {self.original_name} ({self.id})"
 
 
 @receiver(pre_save, sender=Demande)

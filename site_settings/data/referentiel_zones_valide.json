@@ -1,0 +1,978 @@
+{
+  "Casablanca": [
+    {
+      "id": "2 Mars",
+      "label": "2 Mars",
+      "fee": 0
+    },
+    {
+      "id": "Aéropôle",
+      "label": "Aéropôle",
+      "fee": 50
+    },
+    {
+      "id": "Aïn Chock",
+      "label": "Aïn Chock",
+      "fee": 0
+    },
+    {
+      "id": "Aïn Diab",
+      "label": "Aïn Diab",
+      "fee": 0
+    },
+    {
+      "id": "Aïn Harrouda",
+      "label": "Aïn Harrouda",
+      "fee": 50
+    },
+    {
+      "id": "Aïn Sebaâ",
+      "label": "Aïn Sebaâ",
+      "fee": 0
+    },
+    {
+      "id": "Al Qods",
+      "label": "Al Qods",
+      "fee": 0
+    },
+    {
+      "id": "Almaz",
+      "label": "Almaz",
+      "fee": 0
+    },
+    {
+      "id": "Ancienne Médina",
+      "label": "Ancienne Médina",
+      "fee": 0
+    },
+    {
+      "id": "Anfa",
+      "label": "Anfa",
+      "fee": 0
+    },
+    {
+      "id": "Attacharouk",
+      "label": "Attacharouk",
+      "fee": 0
+    },
+    {
+      "id": "Autres secteurs ruraux",
+      "label": "Autres secteurs ruraux",
+      "fee": null
+    },
+    {
+      "id": "Beauséjour",
+      "label": "Beauséjour",
+      "fee": 0
+    },
+    {
+      "id": "Belvédère",
+      "label": "Belvédère",
+      "fee": 0
+    },
+    {
+      "id": "Ben M’Sick",
+      "label": "Ben M’Sick",
+      "fee": 0
+    },
+    {
+      "id": "Benslimane",
+      "label": "Benslimane",
+      "fee": null
+    },
+    {
+      "id": "Bourgogne",
+      "label": "Bourgogne",
+      "fee": 0
+    },
+    {
+      "id": "Bouskoura",
+      "label": "Bouskoura",
+      "fee": 50
+    },
+    {
+      "id": "Bouznika",
+      "label": "Bouznika",
+      "fee": null
+    },
+    {
+      "id": "Californie",
+      "label": "Californie",
+      "fee": 0
+    },
+    {
+      "id": "Casa Anfa",
+      "label": "Casa Anfa",
+      "fee": 0
+    },
+    {
+      "id": "Casanearshore",
+      "label": "Casanearshore",
+      "fee": 0
+    },
+    {
+      "id": "Centre-ville",
+      "label": "Centre-ville",
+      "fee": 0
+    },
+    {
+      "id": "CIL",
+      "label": "CIL",
+      "fee": 0
+    },
+    {
+      "id": "Corniche",
+      "label": "Corniche",
+      "fee": 0
+    },
+    {
+      "id": "Dar Bouazza",
+      "label": "Dar Bouazza",
+      "fee": 50
+    },
+    {
+      "id": "Derb Sultan",
+      "label": "Derb Sultan",
+      "fee": 0
+    },
+    {
+      "id": "Echellalate — secteur urbanisé",
+      "label": "Echellalate — secteur urbanisé",
+      "fee": 50
+    },
+    {
+      "id": "El Fida",
+      "label": "El Fida",
+      "fee": 0
+    },
+    {
+      "id": "Errahma",
+      "label": "Errahma",
+      "fee": 50
+    },
+    {
+      "id": "Ferme Bretonne",
+      "label": "Ferme Bretonne",
+      "fee": 0
+    },
+    {
+      "id": "Gauthier",
+      "label": "Gauthier",
+      "fee": 0
+    },
+    {
+      "id": "Golf City",
+      "label": "Golf City",
+      "fee": 50
+    },
+    {
+      "id": "Habous",
+      "label": "Habous",
+      "fee": 0
+    },
+    {
+      "id": "Hay Hana",
+      "label": "Hay Hana",
+      "fee": 0
+    },
+    {
+      "id": "Hay Hassani",
+      "label": "Hay Hassani",
+      "fee": 0
+    },
+    {
+      "id": "Hay Mohammadi",
+      "label": "Hay Mohammadi",
+      "fee": 0
+    },
+    {
+      "id": "Hermitage",
+      "label": "Hermitage",
+      "fee": 0
+    },
+    {
+      "id": "Jack Beach",
+      "label": "Jack Beach",
+      "fee": 50
+    },
+    {
+      "id": "La Villette",
+      "label": "La Villette",
+      "fee": 0
+    },
+    {
+      "id": "Lahraouiyine",
+      "label": "Lahraouiyine",
+      "fee": 50
+    },
+    {
+      "id": "Les Hôpitaux",
+      "label": "Les Hôpitaux",
+      "fee": 0
+    },
+    {
+      "id": "Les Princesses",
+      "label": "Les Princesses",
+      "fee": 0
+    },
+    {
+      "id": "Maârif",
+      "label": "Maârif",
+      "fee": 0
+    },
+    {
+      "id": "Maârif Extension",
+      "label": "Maârif Extension",
+      "fee": 0
+    },
+    {
+      "id": "Mansouria",
+      "label": "Mansouria",
+      "fee": null
+    },
+    {
+      "id": "Médiouna",
+      "label": "Médiouna",
+      "fee": 50
+    },
+    {
+      "id": "Mejjatia Oulad Taleb",
+      "label": "Mejjatia Oulad Taleb",
+      "fee": null
+    },
+    {
+      "id": "Mers Sultan",
+      "label": "Mers Sultan",
+      "fee": 0
+    },
+    {
+      "id": "Mohammedia",
+      "label": "Mohammedia",
+      "fee": 50
+    },
+    {
+      "id": "Moulay Rachid",
+      "label": "Moulay Rachid",
+      "fee": 0
+    },
+    {
+      "id": "Nouaceur",
+      "label": "Nouaceur",
+      "fee": 50
+    },
+    {
+      "id": "Oasis",
+      "label": "Oasis",
+      "fee": 0
+    },
+    {
+      "id": "Ouled Azzouz",
+      "label": "Ouled Azzouz",
+      "fee": 50
+    },
+    {
+      "id": "Ouled Saleh",
+      "label": "Ouled Saleh",
+      "fee": 50
+    },
+    {
+      "id": "Oulfa",
+      "label": "Oulfa",
+      "fee": 0
+    },
+    {
+      "id": "Palmier",
+      "label": "Palmier",
+      "fee": 0
+    },
+    {
+      "id": "Polo",
+      "label": "Polo",
+      "fee": 0
+    },
+    {
+      "id": "Racine",
+      "label": "Racine",
+      "fee": 0
+    },
+    {
+      "id": "Riviera",
+      "label": "Riviera",
+      "fee": 0
+    },
+    {
+      "id": "Roches Noires",
+      "label": "Roches Noires",
+      "fee": 0
+    },
+    {
+      "id": "Salmia",
+      "label": "Salmia",
+      "fee": 0
+    },
+    {
+      "id": "Sapino",
+      "label": "Sapino",
+      "fee": 50
+    },
+    {
+      "id": "Sbata",
+      "label": "Sbata",
+      "fee": 0
+    },
+    {
+      "id": "Sidi Belyout",
+      "label": "Sidi Belyout",
+      "fee": 0
+    },
+    {
+      "id": "Sidi Bernoussi",
+      "label": "Sidi Bernoussi",
+      "fee": 0
+    },
+    {
+      "id": "Sidi Hajjaj Oulad Hassar",
+      "label": "Sidi Hajjaj Oulad Hassar",
+      "fee": null
+    },
+    {
+      "id": "Sidi Maârouf",
+      "label": "Sidi Maârouf",
+      "fee": 0
+    },
+    {
+      "id": "Sidi Moumen",
+      "label": "Sidi Moumen",
+      "fee": 0
+    },
+    {
+      "id": "Sidi Moussa Ben Ali",
+      "label": "Sidi Moussa Ben Ali",
+      "fee": null
+    },
+    {
+      "id": "Sidi Moussa El Mejdoub",
+      "label": "Sidi Moussa El Mejdoub",
+      "fee": null
+    },
+    {
+      "id": "Sidi Othmane",
+      "label": "Sidi Othmane",
+      "fee": 0
+    },
+    {
+      "id": "Sidi Rahal",
+      "label": "Sidi Rahal",
+      "fee": null
+    },
+    {
+      "id": "Tamaris",
+      "label": "Tamaris",
+      "fee": 50
+    },
+    {
+      "id": "Tit Mellil",
+      "label": "Tit Mellil",
+      "fee": 50
+    },
+    {
+      "id": "Triangle d’Or",
+      "label": "Triangle d’Or",
+      "fee": 0
+    },
+    {
+      "id": "Val Fleuri",
+      "label": "Val Fleuri",
+      "fee": 0
+    },
+    {
+      "id": "Ville Verte",
+      "label": "Ville Verte",
+      "fee": 50
+    },
+    {
+      "id": "Zenata",
+      "label": "Zenata",
+      "fee": 50
+    }
+  ],
+  "Rabat": [
+    {
+      "id": "Agdal",
+      "label": "Agdal",
+      "fee": 0
+    },
+    {
+      "id": "Aïn Aouda",
+      "label": "Aïn Aouda",
+      "fee": null
+    },
+    {
+      "id": "Aïn Atiq",
+      "label": "Aïn Atiq",
+      "fee": 50
+    },
+    {
+      "id": "Akkari",
+      "label": "Akkari",
+      "fee": 0
+    },
+    {
+      "id": "Ambassadeurs",
+      "label": "Ambassadeurs",
+      "fee": 0
+    },
+    {
+      "id": "Ancienne Médina — Rabat",
+      "label": "Ancienne Médina — Rabat",
+      "fee": 0
+    },
+    {
+      "id": "Autres secteurs ruraux",
+      "label": "Autres secteurs ruraux",
+      "fee": null
+    },
+    {
+      "id": "Aviation",
+      "label": "Aviation",
+      "fee": 0
+    },
+    {
+      "id": "Bas Agdal",
+      "label": "Bas Agdal",
+      "fee": 0
+    },
+    {
+      "id": "Bettana — Salé",
+      "label": "Bettana — Salé",
+      "fee": 0
+    },
+    {
+      "id": "Bir Kacem",
+      "label": "Bir Kacem",
+      "fee": 0
+    },
+    {
+      "id": "Bouknadel — centre",
+      "label": "Bouknadel — centre",
+      "fee": 50
+    },
+    {
+      "id": "Bouznika",
+      "label": "Bouznika",
+      "fee": null
+    },
+    {
+      "id": "Casino — Harhoura",
+      "label": "Casino — Harhoura",
+      "fee": 50
+    },
+    {
+      "id": "Centre-ville — Rabat",
+      "label": "Centre-ville — Rabat",
+      "fee": 0
+    },
+    {
+      "id": "Diour Jamaa",
+      "label": "Diour Jamaa",
+      "fee": 0
+    },
+    {
+      "id": "Douar El Hajja",
+      "label": "Douar El Hajja",
+      "fee": 0
+    },
+    {
+      "id": "El Menzeh",
+      "label": "El Menzeh",
+      "fee": 50
+    },
+    {
+      "id": "Guich Loudaya — Témara",
+      "label": "Guich Loudaya — Témara",
+      "fee": 0
+    },
+    {
+      "id": "Harhoura",
+      "label": "Harhoura",
+      "fee": 50
+    },
+    {
+      "id": "Hassan",
+      "label": "Hassan",
+      "fee": 0
+    },
+    {
+      "id": "Haut Agdal",
+      "label": "Haut Agdal",
+      "fee": 0
+    },
+    {
+      "id": "Hay El Fath",
+      "label": "Hay El Fath",
+      "fee": 0
+    },
+    {
+      "id": "Hay Nahda",
+      "label": "Hay Nahda",
+      "fee": 0
+    },
+    {
+      "id": "Hay Riad",
+      "label": "Hay Riad",
+      "fee": 0
+    },
+    {
+      "id": "Hay Salam — Salé",
+      "label": "Hay Salam — Salé",
+      "fee": 0
+    },
+    {
+      "id": "Karia — Salé",
+      "label": "Karia — Salé",
+      "fee": 0
+    },
+    {
+      "id": "Laayayda — Salé",
+      "label": "Laayayda — Salé",
+      "fee": 0
+    },
+    {
+      "id": "Les Orangers",
+      "label": "Les Orangers",
+      "fee": 0
+    },
+    {
+      "id": "Mabella",
+      "label": "Mabella",
+      "fee": 0
+    },
+    {
+      "id": "Mahaj Riad",
+      "label": "Mahaj Riad",
+      "fee": 0
+    },
+    {
+      "id": "Massira — Rabat",
+      "label": "Massira — Rabat",
+      "fee": 0
+    },
+    {
+      "id": "Massira — Témara",
+      "label": "Massira — Témara",
+      "fee": 0
+    },
+    {
+      "id": "Médina — Salé",
+      "label": "Médina — Salé",
+      "fee": 0
+    },
+    {
+      "id": "Mellah",
+      "label": "Mellah",
+      "fee": 0
+    },
+    {
+      "id": "Océan",
+      "label": "Océan",
+      "fee": 0
+    },
+    {
+      "id": "OLM",
+      "label": "OLM",
+      "fee": 0
+    },
+    {
+      "id": "Oudayas",
+      "label": "Oudayas",
+      "fee": 0
+    },
+    {
+      "id": "Oulad Mtaa — Témara",
+      "label": "Oulad Mtaa — Témara",
+      "fee": 0
+    },
+    {
+      "id": "Oum Azza",
+      "label": "Oum Azza",
+      "fee": null
+    },
+    {
+      "id": "Plage des Nations",
+      "label": "Plage des Nations",
+      "fee": 50
+    },
+    {
+      "id": "Prestigia Hay Riad",
+      "label": "Prestigia Hay Riad",
+      "fee": 0
+    },
+    {
+      "id": "Quartier Administratif",
+      "label": "Quartier Administratif",
+      "fee": 0
+    },
+    {
+      "id": "Sables d’Or",
+      "label": "Sables d’Or",
+      "fee": 50
+    },
+    {
+      "id": "Salé",
+      "label": "Salé",
+      "fee": 0
+    },
+    {
+      "id": "Salé El Jadida",
+      "label": "Salé El Jadida",
+      "fee": 0
+    },
+    {
+      "id": "Sidi Allal El Bahraoui",
+      "label": "Sidi Allal El Bahraoui",
+      "fee": null
+    },
+    {
+      "id": "Sidi Bouknadel — secteurs ruraux",
+      "label": "Sidi Bouknadel — secteurs ruraux",
+      "fee": null
+    },
+    {
+      "id": "Sidi Moussa — Salé",
+      "label": "Sidi Moussa — Salé",
+      "fee": 0
+    },
+    {
+      "id": "Sidi Yahya Zaer",
+      "label": "Sidi Yahya Zaer",
+      "fee": null
+    },
+    {
+      "id": "Skhirat",
+      "label": "Skhirat",
+      "fee": null
+    },
+    {
+      "id": "Souissi",
+      "label": "Souissi",
+      "fee": 0
+    },
+    {
+      "id": "Tabriquet — Salé",
+      "label": "Tabriquet — Salé",
+      "fee": 0
+    },
+    {
+      "id": "Takaddoum",
+      "label": "Takaddoum",
+      "fee": 0
+    },
+    {
+      "id": "Tamesna",
+      "label": "Tamesna",
+      "fee": null
+    },
+    {
+      "id": "Technopolis",
+      "label": "Technopolis",
+      "fee": 0
+    },
+    {
+      "id": "Témara",
+      "label": "Témara",
+      "fee": 0
+    },
+    {
+      "id": "Témara Centre",
+      "label": "Témara Centre",
+      "fee": 0
+    },
+    {
+      "id": "Touarga",
+      "label": "Touarga",
+      "fee": 0
+    },
+    {
+      "id": "Tour Hassan",
+      "label": "Tour Hassan",
+      "fee": 0
+    },
+    {
+      "id": "Val d’Or",
+      "label": "Val d’Or",
+      "fee": 50
+    },
+    {
+      "id": "Wifaq — Témara",
+      "label": "Wifaq — Témara",
+      "fee": 0
+    },
+    {
+      "id": "Yacoub El Mansour",
+      "label": "Yacoub El Mansour",
+      "fee": 0
+    },
+    {
+      "id": "Youssoufia",
+      "label": "Youssoufia",
+      "fee": 0
+    }
+  ],
+  "Marrakech": [
+    {
+      "id": "Agafay",
+      "label": "Agafay",
+      "fee": null
+    },
+    {
+      "id": "Agdal",
+      "label": "Agdal",
+      "fee": 50
+    },
+    {
+      "id": "Amelkis",
+      "label": "Amelkis",
+      "fee": 50
+    },
+    {
+      "id": "Amerchich",
+      "label": "Amerchich",
+      "fee": 50
+    },
+    {
+      "id": "Annakhil",
+      "label": "Annakhil",
+      "fee": 50
+    },
+    {
+      "id": "Autres secteurs périphériques et ruraux",
+      "label": "Autres secteurs périphériques et ruraux",
+      "fee": null
+    },
+    {
+      "id": "Avenue Mohammed VI — secteur urbain",
+      "label": "Avenue Mohammed VI — secteur urbain",
+      "fee": 50
+    },
+    {
+      "id": "Azli",
+      "label": "Azli",
+      "fee": 50
+    },
+    {
+      "id": "Bab Doukkala",
+      "label": "Bab Doukkala",
+      "fee": 50
+    },
+    {
+      "id": "Bab Ighli",
+      "label": "Bab Ighli",
+      "fee": 50
+    },
+    {
+      "id": "Bouakkaz",
+      "label": "Bouakkaz",
+      "fee": 50
+    },
+    {
+      "id": "Camp El Ghoul",
+      "label": "Camp El Ghoul",
+      "fee": 50
+    },
+    {
+      "id": "Chrifia — secteur urbain",
+      "label": "Chrifia — secteur urbain",
+      "fee": 50
+    },
+    {
+      "id": "Daoudiate",
+      "label": "Daoudiate",
+      "fee": 50
+    },
+    {
+      "id": "El Azzouzia",
+      "label": "El Azzouzia",
+      "fee": 50
+    },
+    {
+      "id": "Guéliz",
+      "label": "Guéliz",
+      "fee": 50
+    },
+    {
+      "id": "Hay Hassani",
+      "label": "Hay Hassani",
+      "fee": 50
+    },
+    {
+      "id": "Hay Mohammadi",
+      "label": "Hay Mohammadi",
+      "fee": 50
+    },
+    {
+      "id": "Hivernage",
+      "label": "Hivernage",
+      "fee": 50
+    },
+    {
+      "id": "Issil",
+      "label": "Issil",
+      "fee": 50
+    },
+    {
+      "id": "Iziki",
+      "label": "Iziki",
+      "fee": 50
+    },
+    {
+      "id": "Kasbah",
+      "label": "Kasbah",
+      "fee": 50
+    },
+    {
+      "id": "Lalla Takerkoust",
+      "label": "Lalla Takerkoust",
+      "fee": null
+    },
+    {
+      "id": "Majorelle",
+      "label": "Majorelle",
+      "fee": 50
+    },
+    {
+      "id": "Massira 1",
+      "label": "Massira 1",
+      "fee": 50
+    },
+    {
+      "id": "Massira 2",
+      "label": "Massira 2",
+      "fee": 50
+    },
+    {
+      "id": "Massira 3",
+      "label": "Massira 3",
+      "fee": 50
+    },
+    {
+      "id": "Médina",
+      "label": "Médina",
+      "fee": 50
+    },
+    {
+      "id": "Mellah",
+      "label": "Mellah",
+      "fee": 50
+    },
+    {
+      "id": "Ménara",
+      "label": "Ménara",
+      "fee": 50
+    },
+    {
+      "id": "M’Hamid",
+      "label": "M’Hamid",
+      "fee": 50
+    },
+    {
+      "id": "Ouahat Sidi Brahim",
+      "label": "Ouahat Sidi Brahim",
+      "fee": null
+    },
+    {
+      "id": "Ourika",
+      "label": "Ourika",
+      "fee": null
+    },
+    {
+      "id": "Palmeraie — secteur urbain",
+      "label": "Palmeraie — secteur urbain",
+      "fee": 50
+    },
+    {
+      "id": "Quartier de la gare",
+      "label": "Quartier de la gare",
+      "fee": 50
+    },
+    {
+      "id": "Quartiers proches de l’aéroport — secteur urbain",
+      "label": "Quartiers proches de l’aéroport — secteur urbain",
+      "fee": 50
+    },
+    {
+      "id": "Riad Zitoun",
+      "label": "Riad Zitoun",
+      "fee": 50
+    },
+    {
+      "id": "Route de Casablanca — secteur urbain",
+      "label": "Route de Casablanca — secteur urbain",
+      "fee": 50
+    },
+    {
+      "id": "Route de Fès — hors zone urbaine",
+      "label": "Route de Fès — hors zone urbaine",
+      "fee": null
+    },
+    {
+      "id": "Route de l’Ourika — hors zone urbaine",
+      "label": "Route de l’Ourika — hors zone urbaine",
+      "fee": null
+    },
+    {
+      "id": "Route de Sidi Rahal — hors zone urbaine",
+      "label": "Route de Sidi Rahal — hors zone urbaine",
+      "fee": null
+    },
+    {
+      "id": "Route d’Amizmiz — hors zone urbaine",
+      "label": "Route d’Amizmiz — hors zone urbaine",
+      "fee": null
+    },
+    {
+      "id": "Semlalia",
+      "label": "Semlalia",
+      "fee": 50
+    },
+    {
+      "id": "Sidi Abdellah Ghiat",
+      "label": "Sidi Abdellah Ghiat",
+      "fee": null
+    },
+    {
+      "id": "Sidi Youssef Ben Ali",
+      "label": "Sidi Youssef Ben Ali",
+      "fee": 50
+    },
+    {
+      "id": "Socoma",
+      "label": "Socoma",
+      "fee": 50
+    },
+    {
+      "id": "Tamansourt",
+      "label": "Tamansourt",
+      "fee": null
+    },
+    {
+      "id": "Tameslohte",
+      "label": "Tameslohte",
+      "fee": null
+    },
+    {
+      "id": "Targa",
+      "label": "Targa",
+      "fee": 50
+    },
+    {
+      "id": "Tassoultante",
+      "label": "Tassoultante",
+      "fee": null
+    },
+    {
+      "id": "Victor Hugo",
+      "label": "Victor Hugo",
+      "fee": 50
+    }
+  ]
+}

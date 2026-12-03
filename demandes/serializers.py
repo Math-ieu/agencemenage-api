@@ -1036,7 +1036,7 @@ class DemandeListSerializer(serializers.ModelSerializer):
             'montant_virement', 'montant_especes',
             'montant_agence_doit_profil', 'montant_profil_doit_agence',
             'annulation_raison', 'profil_sera_paye', 'montant_profil_annulation',
-            'formulaire_data', 'created_at', 'preference_horaire',
+            'formulaire_data', 'marketing_attribution', 'created_at', 'preference_horaire',
             'client_name', 'client_phone', 'client_whatsapp', 'client_email', 'client_entity', 'client_contact',
             'client_city', 'client_neighborhood', 'client_address',
             'assigned_to', 'assigned_to_name', 'commercial_name', 'assigned_to_operations', 'assigned_to_operations_name', 'created_by', 'nrp_count', 'profil_share_link', 'profil_share_links', 'documents', 'profils_envoyes',
@@ -1355,13 +1355,21 @@ class PublicDemandeCreateSerializer(serializers.ModelSerializer):
     client_quartier = serializers.CharField(write_only=True, required=False, allow_blank=True, allow_null=True)
     client_address = serializers.CharField(write_only=True, required=False, allow_blank=True, allow_null=True)
     client_entity = serializers.CharField(write_only=True, required=False, allow_blank=True, allow_null=True)
+    audience = serializers.CharField(write_only=True, required=False, allow_blank=True, allow_null=True)
+    idempotency_key = serializers.CharField(required=False, allow_blank=True, allow_null=True, max_length=128)
+    attachment_ids = serializers.ListField(
+        child=serializers.UUIDField(),
+        write_only=True,
+        required=False,
+        default=list,
+    )
 
     class Meta:
         model = Demande
         fields = [
-            'service', 'segment', 'frequency', 'frequency_label',
+            'service', 'segment', 'audience', 'frequency', 'frequency_label',
             'date_intervention', 'heure_intervention', 'preference_horaire', 'prix', 'is_devis',
-            'formulaire_data',
+            'formulaire_data', 'marketing_attribution', 'idempotency_key', 'attachment_ids',
             'client_nom', 'client_prenom', 'client_phone', 'client_email',
             'client_whatsapp', 'client_ville', 'client_quartier', 'client_address', 'client_entity',
             'promo_code',
@@ -1390,15 +1398,44 @@ class PublicDemandeCreateSerializer(serializers.ModelSerializer):
             elif freq_str in ['oneshot', 'one-shot', 'une fois', 'once']:
                 data['frequency'] = Demande.ONCE
                 
-        # 2. Normalize segment
-        seg = data.get('segment')
-        if not seg or str(seg).strip() == '':
+        # 2. Normalize segment — l'audience réelle choisie dans le formulaire prime sur l'URL source (AM25)
+        raw_fd_for_aud = data.get('formulaire_data') if isinstance(data.get('formulaire_data'), dict) else {}
+        explicit_audience = (
+            data.get('audience')
+            or raw_fd_for_aud.get('audience')
+            or data.get('segment')
+            or ''
+        )
+        aud_norm = str(explicit_audience).strip().lower()
+        if aud_norm in ('candidat', 'job', 'recrutement', 'employe'):
+            raise serializers.ValidationError({
+                'segment': "Veuillez utiliser l'espace recrutement pour déposer votre candidature."
+            })
+
+        if not aud_norm:
             service = data.get('service', '')
             data['segment'] = get_segment_from_service(service)
-        elif str(seg).strip().lower() in ['entreprise', 'professionnel', 'pro']:
+        elif aud_norm in ('entreprise', 'professionnel', 'pro', 'business', 'b2b'):
             data['segment'] = Demande.ENTREPRISE
         else:
             data['segment'] = Demande.PARTICULIER
+
+        # 2b. Normalisation téléphone marocain / international + chiffres arabes (AM51)
+        from .validators_v6 import normalize_and_validate_phone
+        if data.get('client_phone') is not None:
+            try:
+                data['client_phone'] = normalize_and_validate_phone(data.get('client_phone'))
+            except ValueError as exc:
+                raise serializers.ValidationError({'client_phone': str(exc)})
+        if data.get('client_whatsapp'):
+            try:
+                data['client_whatsapp'] = normalize_and_validate_phone(data.get('client_whatsapp'), allow_blank=True)
+            except ValueError as exc:
+                raise serializers.ValidationError({'client_whatsapp': str(exc)})
+
+        # Nettoyage idempotency_key vide -> None (pour contrainte UNIQUE)
+        if 'idempotency_key' in data and not str(data.get('idempotency_key') or '').strip():
+            data['idempotency_key'] = None
 
         # 3. Clean and sanitize prix
         prix_val = data.get('prix')
@@ -1427,7 +1464,7 @@ class PublicDemandeCreateSerializer(serializers.ModelSerializer):
         raw_fd = data.get('formulaire_data')
         if isinstance(raw_fd, dict):
             cleaned_fd = dict(raw_fd)
-            for forbidden_key in ('facturation', 'montant_facture', 'montant_devis', 'workflow_history', 'date_overrides'):
+            for forbidden_key in ('facturation', 'montant_facture', 'montant_devis', 'workflow_history', 'date_overrides', 'server_pricing_v6'):
                 cleaned_fd.pop(forbidden_key, None)
             data['formulaire_data'] = cleaned_fd
 
@@ -1461,6 +1498,8 @@ class PublicDemandeCreateSerializer(serializers.ModelSerializer):
 
         # Capture promo input (PromoCode FK, raw string promo_code, or formulaire_data.promoCodeInput)
         promo_code = validated_data.pop('promo_code', None)
+        validated_data.pop('audience', None)
+        attachment_ids = validated_data.pop('attachment_ids', []) or []
         form_data = validated_data.get('formulaire_data', {})
         promo_input = promo_code
         if promo_input is None:
@@ -1534,9 +1573,13 @@ class PublicDemandeCreateSerializer(serializers.ModelSerializer):
                 # New client
                 client = Client.objects.create(phone=phone, **client_data)
 
-            # Automate segmentation
+            # Automate segmentation uniquement si aucune audience/segment n'a été explicitement choisie
             service = validated_data.get('service')
-            segment_provided = 'segment' in self.initial_data
+            segment_provided = (
+                'segment' in self.initial_data
+                or 'audience' in self.initial_data
+                or (isinstance(form_data, dict) and bool(form_data.get('audience')))
+            )
             
             if service and not segment_provided:
                 segment = get_segment_from_service(service)
@@ -1554,21 +1597,136 @@ class PublicDemandeCreateSerializer(serializers.ModelSerializer):
                 if client_updates:
                     client.save(update_fields=client_updates)
 
-            # Enforce full server-side V3.2 validation on promo_code if provided
+            # V6 RC3 : Validation calendrier Africa/Casablanca + recalcul tarifaire serveur anti-falsification
+            from decimal import Decimal
+            from .pricing_engine import (
+                QUOTE_ONLY_SERVICES,
+                PricingValidationError,
+                apply_promo_to_v6_quote,
+                calculate_v6_pricing,
+                resolve_service_code,
+                validate_schedule_constraints,
+            )
+
+            fd_dict = dict(form_data) if isinstance(form_data, dict) else {}
+            service_code = resolve_service_code(
+                validated_data.get('service', ''),
+                segment=validated_data.get('segment', ''),
+            )
+            is_sub_req = validated_data.get('frequency') == Demande.ABONNEMENT
+            sched_type = (
+                fd_dict.get('scheduling_type')
+                or fd_dict.get('schedulingType')
+                or fd_dict.get('timeType')
+                or validated_data.get('preference_horaire')
+                or ''
+            )
+            fixed_time_val = (
+                fd_dict.get('fixed_time')
+                or fd_dict.get('fixedTime')
+                or validated_data.get('heure_intervention')
+                or ''
+            )
+
+            # Contrôles calendaires de base (date passée interdite, abonnement <= fin mois suivant, heure fixe requise si fixe)
+            try:
+                validate_schedule_constraints(
+                    start_date=validated_data.get('date_intervention'),
+                    is_subscription=is_sub_req,
+                    scheduling_type=sched_type,
+                    fixed_time=fixed_time_val,
+                    require_date=False,
+                )
+            except PricingValidationError as exc:
+                raise serializers.ValidationError({exc.field: exc.message})
+
+            # Services sur devis : interdire tout prix automatique imposé par le client
+            if service_code in QUOTE_ONLY_SERVICES:
+                validated_data['is_devis'] = True
+                validated_data['prix'] = None
+
+            has_v6_config = (
+                service_code in ('menage_standard', 'grand_menage', 'menage_bureaux')
+                and (
+                    fd_dict.get('pricing_engine') == 'v6_rc3'
+                    or (
+                        (fd_dict.get('people') is not None or fd_dict.get('cleaners') is not None)
+                        and (fd_dict.get('hours') is not None or fd_dict.get('duration') is not None)
+                    )
+                )
+            )
+
+            server_quote = None
+            if has_v6_config:
+                booking_city_v6 = (
+                    client_data.get('city')
+                    or fd_dict.get('city')
+                    or fd_dict.get('ville')
+                    or ''
+                )
+                booking_zone_v6 = (
+                    fd_dict.get('zone_id')
+                    or fd_dict.get('locationChoice')
+                    or client_data.get('neighborhood')
+                    or fd_dict.get('quartier')
+                    or fd_dict.get('zone')
+                    or ''
+                )
+                try:
+                    server_quote = calculate_v6_pricing(
+                        service=validated_data.get('service', ''),
+                        mode='subscription' if is_sub_req else (fd_dict.get('mode') or 'once'),
+                        city=booking_city_v6,
+                        zone_id=booking_zone_v6,
+                        people=fd_dict.get('people') if fd_dict.get('people') is not None else fd_dict.get('cleaners'),
+                        hours=fd_dict.get('hours') if fd_dict.get('hours') is not None else fd_dict.get('duration'),
+                        start_date=validated_data.get('date_intervention') or fd_dict.get('date') or fd_dict.get('start_date'),
+                        scheduling_type=sched_type,
+                        fixed_time=fixed_time_val,
+                        frequency_per_week=(
+                            fd_dict.get('frequency_per_week')
+                            if fd_dict.get('frequency_per_week') is not None
+                            else fd_dict.get('frequencyPerWeek')
+                        ),
+                        weekdays=fd_dict.get('weekdays') if fd_dict.get('weekdays') is not None else fd_dict.get('days'),
+                        products=bool(fd_dict.get('products', False)),
+                        cloths=bool(fd_dict.get('cloths', False)),
+                        grand_enabled=bool(fd_dict.get('grand_enabled', fd_dict.get('grandEnabled', False))),
+                        grand_people=(
+                            fd_dict.get('grand_people')
+                            if fd_dict.get('grand_people') is not None
+                            else fd_dict.get('grandPeople')
+                        ),
+                        grand_hours=(
+                            fd_dict.get('grand_hours')
+                            if fd_dict.get('grand_hours') is not None
+                            else fd_dict.get('grandHours')
+                        ),
+                        grand_months=fd_dict.get('grand_months') or fd_dict.get('grandMonths') or 'recurring',
+                        segment=validated_data.get('segment', ''),
+                    )
+                except PricingValidationError as exc:
+                    raise serializers.ValidationError({exc.field: exc.message})
+
+            # Enforce full server-side validation on promo_code if provided
             resolved_promo = None
             if promo_input is not None:
                 booking_city = client_data.get('city') or ''
                 if not booking_city and isinstance(form_data, dict):
                     booking_city = form_data.get('ville') or form_data.get('city') or ''
 
-                booking_amount = None
-                if isinstance(form_data, dict):
-                    for amount_key in ('originalPrice', 'montant_avant_remise', 'subtotal'):
-                        if form_data.get(amount_key) not in (None, ''):
-                            booking_amount = form_data.get(amount_key)
-                            break
-                if booking_amount is None and not validated_data.get('is_devis'):
-                    booking_amount = validated_data.get('prix')
+                if server_quote is not None:
+                    # V6 RC3 : promotion appliquée uniquement sur main-d'œuvre éligible (hors transport)
+                    booking_amount = server_quote.get('labor_eligible_for_promo')
+                else:
+                    booking_amount = None
+                    if isinstance(form_data, dict):
+                        for amount_key in ('originalPrice', 'montant_avant_remise', 'subtotal'):
+                            if form_data.get(amount_key) not in (None, ''):
+                                booking_amount = form_data.get(amount_key)
+                                break
+                    if booking_amount is None and not validated_data.get('is_devis'):
+                        booking_amount = validated_data.get('prix')
 
                 promo_result = validate_promo_for_booking(
                     promo_input,
@@ -1586,6 +1744,38 @@ class PublicDemandeCreateSerializer(serializers.ModelSerializer):
                     })
                 resolved_promo = promo_result["promo"]
 
+            if server_quote is not None:
+                if resolved_promo is not None:
+                    server_quote = apply_promo_to_v6_quote(server_quote, resolved_promo)
+
+                submitted_prix = validated_data.get('prix')
+                expected_total = server_quote.get('total')
+                if submitted_prix is not None and expected_total is not None:
+                    if abs(Decimal(str(submitted_prix)) - Decimal(str(expected_total))) > Decimal("1.00"):
+                        raise serializers.ValidationError({
+                            "prix": "Le tarif affiché ne correspond plus au calcul actualisé. Veuillez vérifier le récapitulatif avant de confirmer votre demande."
+                        })
+
+                validated_data['prix'] = expected_total
+                validated_data['is_devis'] = bool(server_quote.get('is_devis', False))
+                fd_dict['server_pricing_v6'] = server_quote
+                if server_quote.get('price_excludes_travel'):
+                    fd_dict['zone_requires_review'] = True
+                    fd_dict['price_excludes_travel'] = True
+                validated_data['formulaire_data'] = fd_dict
+
+            # Normalisation provenance marketing (tracking.md — associée à l'ID unique de réservation)
+            from .attribution import normalize_marketing_attribution
+            raw_attr = validated_data.get('marketing_attribution')
+            fallback_attr = fd_dict if isinstance(fd_dict, dict) else {}
+            if raw_attr or any(
+                fallback_attr.get(k)
+                for k in ('utm_source', 'utm_medium', 'utm_campaign', 'gclid', 'gbraid', 'wbraid', 'fbclid', 'landing_url', 'referrer')
+            ):
+                validated_data['marketing_attribution'] = normalize_marketing_attribution(raw_attr, fallback_fields=fallback_attr)
+            else:
+                validated_data['marketing_attribution'] = normalize_marketing_attribution({})
+
             demande = Demande.objects.create(
                 client=client,
                 promo_code=resolved_promo,
@@ -1596,6 +1786,13 @@ class PublicDemandeCreateSerializer(serializers.ModelSerializer):
                 potential_duplicate_client=potential_duplicate,
                 **validated_data
             )
+            if attachment_ids:
+                from .models import PrivateAttachment
+                PrivateAttachment.objects.filter(
+                    id__in=attachment_ids,
+                    demande__isnull=True,
+                    contact_lead__isnull=True,
+                ).update(demande=demande)
             return demande
 
 
@@ -1623,15 +1820,23 @@ class FeteReligieuseSerializer(serializers.ModelSerializer):
 
 
 class PublicContactLeadCreateSerializer(serializers.ModelSerializer):
-    """Serializer public (sans auth) pour enregistrer un lead / prise de contact depuis le site web."""
+    """Serializer public (sans auth) pour enregistrer un lead / contact / SAV / candidature depuis le site web."""
+    idempotency_key = serializers.CharField(required=False, allow_blank=True, allow_null=True, max_length=128)
+    attachment_ids = serializers.ListField(
+        child=serializers.UUIDField(),
+        write_only=True,
+        required=False,
+        default=list,
+    )
 
     class Meta:
         model = ContactLead
         fields = [
             'segment', 'channel', 'entity_name', 'contact_name',
-            'phone', 'email', 'city', 'service', 'notes',
-            'source_page', 'landing_url',
-            'utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term', 'gclid',
+            'phone', 'email', 'city', 'service', 'booking_reference', 'notes',
+            'source_page', 'landing_url', 'referrer', 'idempotency_key', 'attachment_ids',
+            'utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term',
+            'gclid', 'gbraid', 'wbraid', 'fbclid', 'marketing_attribution',
         ]
 
     def to_internal_value(self, data):
@@ -1639,45 +1844,122 @@ class PublicContactLeadCreateSerializer(serializers.ModelSerializer):
         max_len_caps = {
             'source_page': 150,
             'landing_url': 500,
+            'referrer': 500,
+            'booking_reference': 80,
             'utm_source': 150,
             'utm_medium': 150,
             'utm_campaign': 150,
             'utm_content': 150,
             'utm_term': 150,
             'gclid': 255,
+            'gbraid': 255,
+            'wbraid': 255,
+            'fbclid': 255,
         }
         for field_name, max_len in max_len_caps.items():
             val = data.get(field_name)
             if isinstance(val, str) and len(val) > max_len:
                 data[field_name] = val[:max_len]
+
+        # Normalisation des alias de profil Contact (?profil=private|business|existing|job)
+        seg_raw = str(data.get('segment') or '').strip().lower()
+        seg_aliases = {
+            'private': ContactLead.PARTICULIER,
+            'b2c': ContactLead.PARTICULIER,
+            'business': ContactLead.ENTREPRISE,
+            'pro': ContactLead.ENTREPRISE,
+            'b2b': ContactLead.ENTREPRISE,
+            'existing': ContactLead.SAV,
+            'client': ContactLead.SAV,
+            'job': ContactLead.CANDIDAT,
+            'recrutement': ContactLead.CANDIDAT,
+        }
+        if seg_raw in seg_aliases:
+            data['segment'] = seg_aliases[seg_raw]
+
+        if 'idempotency_key' in data and not str(data.get('idempotency_key') or '').strip():
+            data['idempotency_key'] = None
+
         return super().to_internal_value(data)
 
     def validate(self, attrs):
+        from .validators_v6 import normalize_and_validate_phone
+
         for key, value in list(attrs.items()):
             if isinstance(value, str):
                 attrs[key] = value.strip()
 
         if not attrs.get('entity_name'):
-            raise serializers.ValidationError({'entity_name': 'Le nom ou l’entreprise est obligatoire.'})
-        if not attrs.get('phone'):
-            raise serializers.ValidationError({'phone': 'Le numéro de téléphone est obligatoire.'})
+            raise serializers.ValidationError({'entity_name': 'Veuillez renseigner votre nom ou le nom de votre entreprise.'})
+
+        try:
+            attrs['phone'] = normalize_and_validate_phone(attrs.get('phone', ''))
+        except ValueError as exc:
+            raise serializers.ValidationError({'phone': str(exc)})
 
         channel = attrs.get('channel') or ContactLead.CHANNEL_B2B_MODAL
-        attrs['channel'] = channel
-        if channel == ContactLead.CHANNEL_B2B_MODAL and not attrs.get('city'):
-            raise serializers.ValidationError({'city': 'La ville ou les sites sont obligatoires.'})
+        segment = attrs.get('segment') or ContactLead.ENTREPRISE
+
+        # Aligner strictement segment et channel pour SAV et Recrutement (séparation CRM V6 RC3)
+        if channel == ContactLead.CHANNEL_RECRUITMENT or segment == ContactLead.CANDIDAT:
+            attrs['segment'] = ContactLead.CANDIDAT
+            attrs['channel'] = ContactLead.CHANNEL_RECRUITMENT
+        elif channel == ContactLead.CHANNEL_SAV or segment == ContactLead.SAV:
+            attrs['segment'] = ContactLead.SAV
+            attrs['channel'] = ContactLead.CHANNEL_SAV
+        else:
+            attrs['channel'] = channel
+            attrs['segment'] = segment
+
+        if attrs['channel'] == ContactLead.CHANNEL_B2B_MODAL and not attrs.get('city'):
+            raise serializers.ValidationError({'city': 'Veuillez indiquer votre ville ou vos sites.'})
 
         return attrs
 
     def create(self, validated_data):
+        from .attribution import normalize_marketing_attribution
+        attachment_ids = validated_data.pop('attachment_ids', []) or []
+
+        norm_attr = normalize_marketing_attribution(
+            validated_data.get('marketing_attribution'),
+            fallback_fields=validated_data,
+        )
+        validated_data['marketing_attribution'] = norm_attr
+        if not norm_attr.get('consent_granted'):
+            for tech_field in ('gclid', 'gbraid', 'wbraid', 'fbclid'):
+                validated_data[tech_field] = ''
+
         lead = ContactLead.objects.create(**validated_data)
+
+        if attachment_ids:
+            from .models import PrivateAttachment
+            PrivateAttachment.objects.filter(
+                id__in=attachment_ids,
+                demande__isnull=True,
+                contact_lead__isnull=True,
+            ).update(contact_lead=lead)
+
         try:
+            if lead.segment == ContactLead.CANDIDAT or lead.channel == ContactLead.CHANNEL_RECRUITMENT:
+                title = f"Nouvelle candidature : {lead.entity_name}"
+                roles = ['admin', 'moderateur', 'rh', 'charge_recrutement']
+                lien_url = '/leads?channel=recruitment_form'
+            elif lead.segment == ContactLead.SAV or lead.channel == ContactLead.CHANNEL_SAV:
+                ref_part = f" (Réf. {lead.booking_reference})" if lead.booking_reference else ""
+                title = f"Nouvelle demande SAV : {lead.entity_name}{ref_part}"
+                roles = ['admin', 'moderateur', 'responsable_operations', 'charge_operations']
+                lien_url = '/leads?channel=sav_form'
+            else:
+                title = f"Nouveau lead : {lead.entity_name}"
+                roles = ['admin', 'moderateur', 'responsable_commercial', 'commercial']
+                lien_url = '/leads'
+
             AppNotification.objects.create(
                 type='info',
-                title=f"Nouveau lead : {lead.entity_name}",
-                message=f"{lead.service or 'Demande de contact'} — {lead.city or 'Ville non précisée'} ({lead.phone})",
-                lien_url='/leads',
-                target_roles=['admin', 'moderateur', 'responsable_commercial', 'commercial'],
+                title=title,
+                message=f"{lead.service or lead.get_channel_display()} — {lead.city or 'Ville non précisée'} ({lead.phone})",
+                lien_url=lien_url,
+                target_roles=roles,
             )
         except Exception:
             pass
@@ -1691,22 +1973,24 @@ class ContactLeadSerializer(serializers.ModelSerializer):
     converted_demande_statut = serializers.SerializerMethodField()
     statut_display = serializers.CharField(source='get_statut_display', read_only=True)
     channel_display = serializers.CharField(source='get_channel_display', read_only=True)
+    is_commercial_lead = serializers.BooleanField(read_only=True)
 
     class Meta:
         model = ContactLead
         fields = [
-            'id', 'segment', 'channel', 'channel_display',
-            'entity_name', 'contact_name', 'phone', 'email', 'city', 'service', 'notes',
+            'id', 'segment', 'channel', 'channel_display', 'is_commercial_lead',
+            'entity_name', 'contact_name', 'phone', 'email', 'city', 'service', 'booking_reference', 'notes',
             'statut', 'statut_display', 'commercial_notes',
-            'source_page', 'landing_url',
-            'utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term', 'gclid',
+            'source_page', 'landing_url', 'referrer', 'idempotency_key',
+            'utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term',
+            'gclid', 'gbraid', 'wbraid', 'fbclid', 'marketing_attribution',
             'assigned_to', 'assigned_to_name',
             'converted_demande', 'converted_demande_statut',
             'converted_at', 'converted_by', 'converted_by_name',
             'created_at', 'updated_at',
         ]
         read_only_fields = [
-            'id', 'converted_demande', 'converted_at', 'converted_by', 'created_at', 'updated_at',
+            'id', 'is_commercial_lead', 'converted_demande', 'converted_at', 'converted_by', 'created_at', 'updated_at',
         ]
 
     def get_assigned_to_name(self, obj):

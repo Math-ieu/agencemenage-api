@@ -1,5 +1,6 @@
 import uuid
 from django.db import models
+from .zones import default_zones_referentiel
 
 
 MARRAKECH_STATUS_CHOICES = [
@@ -236,6 +237,13 @@ class SiteConfig(models.Model):
         default=list,
         blank=True,
         verbose_name="Services ciblés"
+    )
+
+    # Référentiel des zones géographiques (V6 RC3 — 194 quartiers administrables)
+    zones_referentiel = models.JSONField(
+        default=default_zones_referentiel,
+        blank=True,
+        verbose_name="Référentiel des zones et frais de déplacement (194 quartiers)"
     )
 
     updated_at = models.DateTimeField(auto_now=True)

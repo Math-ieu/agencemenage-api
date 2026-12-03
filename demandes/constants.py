@@ -27,7 +27,16 @@ def get_segment_from_service(service_name):
     normalized = service_name.lower().strip()
     
     # Check for explicit entreprise markers
-    if "(entreprise)" in normalized or "entreprise" in normalized or "bureaux" in normalized or "placement" in normalized:
+    if (
+        "(entreprise)" in normalized
+        or "entreprise" in normalized
+        or "bureaux" in normalized
+        or "bureau" in normalized
+        or "placement" in normalized
+        or "gestion rh" in normalized
+        or "gestion 360" in normalized
+        or "360" in normalized
+    ):
         return Demande.ENTREPRISE
     
     if normalized in SERVICES_PARTICULIERS:
