@@ -48,6 +48,7 @@ class PostListSerializer(serializers.ModelSerializer):
             "category",
             "category_name",
             "status",
+            "is_featured",
             "featured_image",
             "banner_color",
             "tags",

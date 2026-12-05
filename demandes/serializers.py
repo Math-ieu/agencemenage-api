@@ -2,7 +2,7 @@ import datetime
 from django.core.files.uploadedfile import UploadedFile
 from rest_framework import serializers
 from agencemenage.validators import validate_uploaded_document
-from .models import Demande, NRPLog, Document, AuditLog, ProfilShare, SubscriptionPlanning, AppNotification, FeteReligieuse, ContactLead
+from .models import Demande, NRPLog, Document, AuditLog, ProfilShare, SubscriptionPlanning, AppNotification, FeteReligieuse, ContactLead, PrivateAttachment
 from django.conf import settings
 from .utils.whatsapp import WhatsAppService
 from .utils.document_helpers import generate_demande_document
@@ -89,6 +89,22 @@ class AppNotificationUpdateSerializer(serializers.ModelSerializer):
         fields = ['is_read']
 
 
+class PrivateAttachmentSerializer(serializers.ModelSerializer):
+    """Sérialisation lecture seule des pièces jointes privées (sans jamais exposer d'URL publique)."""
+    download_path = serializers.SerializerMethodField()
+
+    class Meta:
+        model = PrivateAttachment
+        fields = [
+            'id', 'form_type', 'original_name', 'mime_type',
+            'size_bytes', 'scan_status', 'expires_at', 'created_at', 'download_path',
+        ]
+        read_only_fields = fields
+
+    def get_download_path(self, obj):
+        return f'/api/attachments/{obj.id}/download/'
+
+
 class DemandeSerializer(serializers.ModelSerializer):
     client_name = serializers.CharField(write_only=True, required=False, allow_blank=True)
     client_phone = serializers.CharField(write_only=True, required=False, allow_blank=True)
@@ -111,6 +127,7 @@ class DemandeSerializer(serializers.ModelSerializer):
     nrp_count = serializers.SerializerMethodField()
     nrp_logs = NRPLogSerializer(many=True, read_only=True)
     documents = DocumentSerializer(many=True, read_only=True)
+    private_attachments = PrivateAttachmentSerializer(many=True, read_only=True)
     regenerer_devis = serializers.BooleanField(write_only=True, required=False, default=False)
     envoyer_whatsapp = serializers.BooleanField(write_only=True, required=False, default=False)
     profils_envoyes = AgentListSerializer(many=True, read_only=True)
@@ -136,7 +153,7 @@ class DemandeSerializer(serializers.ModelSerializer):
             'reste_a_payer', 'geste_commercial', 'nb_heures', 'nb_intervenants',
             'heures_supplementaires', 'heure_fin_prevue', 'duree_totale',
             'promo_code_name', 'promo_code_code', 'profil_share_link', 'profil_share_links',
-            'montant_virement', 'montant_especes'
+            'montant_virement', 'montant_especes', 'private_attachments'
         ]
 
     def to_representation(self, instance):
@@ -1974,6 +1991,7 @@ class ContactLeadSerializer(serializers.ModelSerializer):
     statut_display = serializers.CharField(source='get_statut_display', read_only=True)
     channel_display = serializers.CharField(source='get_channel_display', read_only=True)
     is_commercial_lead = serializers.BooleanField(read_only=True)
+    private_attachments = PrivateAttachmentSerializer(many=True, read_only=True)
 
     class Meta:
         model = ContactLead
@@ -1984,13 +2002,14 @@ class ContactLeadSerializer(serializers.ModelSerializer):
             'source_page', 'landing_url', 'referrer', 'idempotency_key',
             'utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term',
             'gclid', 'gbraid', 'wbraid', 'fbclid', 'marketing_attribution',
+            'private_attachments',
             'assigned_to', 'assigned_to_name',
             'converted_demande', 'converted_demande_statut',
             'converted_at', 'converted_by', 'converted_by_name',
             'created_at', 'updated_at',
         ]
         read_only_fields = [
-            'id', 'is_commercial_lead', 'converted_demande', 'converted_at', 'converted_by', 'created_at', 'updated_at',
+            'id', 'is_commercial_lead', 'private_attachments', 'converted_demande', 'converted_at', 'converted_by', 'created_at', 'updated_at',
         ]
 
     def get_assigned_to_name(self, obj):

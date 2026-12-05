@@ -50,6 +50,9 @@ def normalize_and_validate_phone(raw_phone: str, *, allow_blank: bool = False) -
     if cleaned.startswith("00"):
         cleaned = "+" + cleaned[2:]
 
+    if re.match(r"^\+2120[5-7]\d{8}$", cleaned):
+        cleaned = "+212" + cleaned[5:]
+
     m_nat = MOROCCO_NATIONAL_RE.match(cleaned)
     if m_nat:
         return "+212" + m_nat.group(1)

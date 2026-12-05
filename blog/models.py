@@ -70,6 +70,7 @@ class Post(models.Model):
         Category, on_delete=models.SET_NULL, null=True, related_name="posts"
     )
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default=DRAFT)
+    is_featured = models.BooleanField(default=False, verbose_name="Article à la une")
     featured_image = models.ImageField(upload_to="blog/%Y/%m/", blank=True, null=True)
     banner_color = models.CharField(max_length=20, default="#BCC6D0")
     tags = models.ManyToManyField(Tag, blank=True, related_name="posts")
@@ -107,6 +108,10 @@ class Post(models.Model):
             self.banner_color = POST_BANNER_COLORS[count % len(POST_BANNER_COLORS)]
             
         super().save(*args, **kwargs)
+
+        # Garantit qu'un seul article est désigné "À la une" à la fois
+        if self.is_featured:
+            Post.objects.exclude(pk=self.pk).filter(is_featured=True).update(is_featured=False)
 
         # After saving, check for tags (cannot handle M2M before save)
         # We can't really do this here because it might overwrite user intent on first save

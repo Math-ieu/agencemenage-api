@@ -14,22 +14,62 @@ def _sanitize_subject(subject: str) -> str:
     return ' '.join(str(subject or '').replace('\r', ' ').replace('\n', ' ').split())
 
 
-def send_resend_email(to_email, subject, html_content):
+def _normalize_recipients(to_email):
+    """Normalize a single email, comma/semicolon-separated string, or iterable into a deduplicated list."""
+    if isinstance(to_email, (list, tuple, set)):
+        raw_items = to_email
+    else:
+        raw_items = str(to_email or '').replace(';', ',').split(',')
+
+    seen = set()
+    recipients = []
+    for item in raw_items:
+        addr = str(item or '').strip()
+        if addr and addr.lower() not in seen and '@' in addr and '\r' not in addr and '\n' not in addr:
+            seen.add(addr.lower())
+            recipients.append(addr)
+    return recipients
+
+
+def send_resend_email(to_email, subject, html_content, *, attachments=None, reply_to=None):
     """
-    Sends an email using Resend API.
+    Sends an email using Resend API (optionally with Base64 attachments and Reply-To).
     """
     api_key = getattr(settings, 'RESEND_API_KEY', None)
     if not api_key:
         logger.warning("RESEND_API_KEY is not set. Cannot send email.")
         return False
 
+    recipients = _normalize_recipients(to_email)
+    if not recipients:
+        logger.warning("No valid recipient address provided. Cannot send email.")
+        return False
+
+    from_email = (getattr(settings, 'RESEND_FROM_EMAIL', None) or '').strip() or 'notification@agencemenage.ma'
     url = 'https://api.resend.com/emails'
     payload = {
-        'from': 'notification@agencemenage.ma',
-        'to': to_email,
+        'from': from_email,
+        'to': recipients if len(recipients) > 1 else recipients[0],
         'subject': _sanitize_subject(subject),
-        'html': html_content
+        'html': html_content,
     }
+
+    if reply_to:
+        reply_list = _normalize_recipients(reply_to)
+        if reply_list:
+            payload['reply_to'] = reply_list[0] if len(reply_list) == 1 else reply_list
+
+    if attachments:
+        clean_attachments = [
+            {
+                'filename': str(att['filename']),
+                'content': str(att['content']),
+            }
+            for att in attachments
+            if isinstance(att, dict) and att.get('filename') and att.get('content')
+        ]
+        if clean_attachments:
+            payload['attachments'] = clean_attachments
 
     req_data = json.dumps(payload).encode('utf-8')
     req = urllib.request.Request(
@@ -43,8 +83,9 @@ def send_resend_email(to_email, subject, html_content):
         method='POST'
     )
 
+    timeout_seconds = 25 if payload.get('attachments') else 15
     try:
-        with urllib.request.urlopen(req, timeout=15) as response:
+        with urllib.request.urlopen(req, timeout=timeout_seconds) as response:
             res_body = response.read().decode('utf-8')
             logger.info(f"Resend success: {res_body}")
             return True

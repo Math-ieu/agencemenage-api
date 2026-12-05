@@ -70,7 +70,7 @@ def calculate_statut_mois_prochain_py(today_day=None, statut_facturation=None, s
 
 
 class DemandeViewSet(viewsets.ModelViewSet):
-    queryset = Demande.objects.select_related('client', 'assigned_to').prefetch_related('nrp_logs', 'documents')
+    queryset = Demande.objects.select_related('client', 'assigned_to').prefetch_related('nrp_logs', 'documents', 'private_attachments')
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
     filterset_class = DemandeFilter
     search_fields = ['client__first_name', 'client__last_name', 'client__phone',
@@ -2085,7 +2085,8 @@ class PublicDemandeCreateView(viewsets.GenericViewSet):
     throttle_scope = 'public_write'
 
     def create(self, request):
-        from django.db import IntegrityError
+        from django.db import IntegrityError, transaction
+        from .notifications_v6 import dispatch_public_demande_notifications
         from .validators_v6 import extract_idempotency_key
 
         payload = request.data.copy() if hasattr(request.data, 'copy') else (dict(request.data) if isinstance(request.data, dict) else {})
@@ -2116,6 +2117,9 @@ class PublicDemandeCreateView(viewsets.GenericViewSet):
                         status=status.HTTP_200_OK,
                     )
             raise
+
+        demande_id = demande.pk
+        transaction.on_commit(lambda: dispatch_public_demande_notifications(demande_id))
 
         return Response(
             {'id': demande.pk, 'statut': demande.statut, 'idempotent_replay': False},
@@ -2829,7 +2833,8 @@ class PublicContactLeadCreateView(viewsets.GenericViewSet):
     throttle_scope = 'public_write'
 
     def create(self, request):
-        from django.db import IntegrityError
+        from django.db import IntegrityError, transaction
+        from .notifications_v6 import dispatch_public_contact_lead_notifications
         from .validators_v6 import extract_idempotency_key
 
         payload = request.data.copy() if hasattr(request.data, 'copy') else (dict(request.data) if isinstance(request.data, dict) else {})
@@ -2871,6 +2876,9 @@ class PublicContactLeadCreateView(viewsets.GenericViewSet):
                     )
             raise
 
+        lead_id = lead.pk
+        transaction.on_commit(lambda: dispatch_public_contact_lead_notifications(lead_id))
+
         return Response(
             {
                 'id': lead.pk,
@@ -2884,7 +2892,7 @@ class PublicContactLeadCreateView(viewsets.GenericViewSet):
 
 class ContactLeadViewSet(viewsets.ModelViewSet):
     """Gestion back-office des Leads & Contacts avant éventuelle conversion en Demande."""
-    queryset = ContactLead.objects.select_related('assigned_to', 'converted_demande', 'converted_by').all()
+    queryset = ContactLead.objects.select_related('assigned_to', 'converted_demande', 'converted_by').prefetch_related('private_attachments').all()
     serializer_class = ContactLeadSerializer
     permission_classes = [IsAuthenticated, RoleBasedPermission]
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]

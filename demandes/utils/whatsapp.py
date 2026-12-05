@@ -1,11 +1,39 @@
 import json
 import logging
+import re
 import urllib.request
 import urllib.error
 from urllib.parse import urlsplit
 from django.conf import settings
 
 logger = logging.getLogger(__name__)
+
+
+def _normalize_whatsapp_recipient(raw_phone: str) -> str:
+    """Normalize a Moroccan or international phone number to 360Dialog digits-only E.164 format."""
+    if not raw_phone:
+        return ''
+    digits = re.sub(r'\D', '', str(raw_phone))
+    if not digits:
+        return ''
+    if digits.startswith('00'):
+        digits = digits[2:]
+    if re.match(r'^2120[5-7]\d{8}$', digits):
+        digits = '212' + digits[4:]
+    elif re.match(r'^0[5-7]\d{8}$', digits):
+        digits = '212' + digits[1:]
+    elif re.match(r'^[5-7]\d{8}$', digits):
+        digits = '212' + digits
+    return digits if len(digits) >= 8 else ''
+
+
+def _sanitize_template_var(value) -> str:
+    """Sanitize WhatsApp template body parameters for 360Dialog (no empty strings, newlines, or tabs)."""
+    cleaned = re.sub(r'\s+', ' ', str('' if value is None else value).replace('\r', ' ').replace('\n', ' ').replace('\t', ' ')).strip()
+    if not cleaned:
+        return '-'
+    return cleaned[:950]
+
 
 class WhatsAppService:
     @staticmethod
@@ -17,7 +45,10 @@ class WhatsAppService:
             logger.error("WhatsApp Error: D360_API_KEY is not configured.")
             return None
 
-        to = to.replace('+', '').replace(' ', '')
+        to = _normalize_whatsapp_recipient(to)
+        if not to:
+            logger.warning("WhatsApp skipped: invalid target phone number for template %s.", template_name)
+            return None
 
         payload = {
             "messaging_product": "whatsapp",
@@ -50,7 +81,7 @@ class WhatsAppService:
             })
 
         if variables:
-            body_params = [{"type": "text", "text": str(v)} for v in variables]
+            body_params = [{"type": "text", "text": _sanitize_template_var(v)} for v in variables]
             payload["template"]["components"].append({
                 "type": "body",
                 "parameters": body_params

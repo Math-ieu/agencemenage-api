@@ -143,11 +143,12 @@ def validate_promo_for_booking(
         elif promo.segment == 'entreprise' and norm_seg != 'entreprise':
             return _fail(400, "segment_ineligible", "Ce code promo est réservé aux entreprises.")
 
-    # Service check
+    # Service check (matches full label or base service before '—' / '-')
     if promo.services and isinstance(promo.services, list) and len(promo.services) > 0:
-        cleaned_services = [_clean_service(srv) for srv in promo.services]
-        cleaned_input_service = _clean_service(service)
-        if not service or cleaned_input_service not in cleaned_services:
+        cleaned_services = {_clean_service(srv) for srv in promo.services}
+        base_service = service.split("—")[0].split(" - ")[0].strip() if service else ""
+        candidates = {c for c in (_clean_service(service), _clean_service(base_service)) if c}
+        if not candidates or not (candidates & cleaned_services):
             return _fail(
                 400,
                 "service_ineligible",

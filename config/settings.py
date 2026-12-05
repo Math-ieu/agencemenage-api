@@ -4,6 +4,7 @@ Django settings for agencemenage-api project.
 from datetime import timedelta
 from pathlib import Path
 from decouple import config
+from corsheaders.defaults import default_headers
 from django.core.exceptions import ImproperlyConfigured
 import dj_database_url
 
@@ -195,16 +196,22 @@ AUTH_COOKIE_SAMESITE = 'None' if not DEBUG else 'Lax'
 CORS_ALLOWED_ORIGINS = [
     origin.rstrip('/') for origin in config(
         'CORS_ALLOWED_ORIGINS',
-        default='http://localhost:3000,http://localhost:5173,http://localhost:8080,https://agencemenage.ma,https://www.agencemenage.ma,https://app.agencemenage.ma,https://profil.agencemenage.ma,https://feedback.agencemenage.ma'
+        default='http://localhost:3000,http://localhost:5173,http://localhost:8080,https://agencemenage.ma,https://www.agencemenage.ma,https://testsiteweb.agencemenage.ma,https://app.agencemenage.ma,https://profil.agencemenage.ma,https://feedback.agencemenage.ma'
     ).split(',') if origin
 ]
 
 CORS_ALLOW_CREDENTIALS = True
 
+CORS_ALLOW_HEADERS = [
+    *default_headers,
+    'idempotency-key',
+    'x-idempotency-key',
+]
+
 CSRF_TRUSTED_ORIGINS = [
     origin.rstrip('/') for origin in config(
         'CSRF_TRUSTED_ORIGINS',
-        default='http://localhost:3000,http://localhost:5173,http://localhost:8080,https://agencemenage.ma,https://www.agencemenage.ma,https://app.agencemenage.ma,https://profil.agencemenage.ma,https://feedback.agencemenage.ma'
+        default='http://localhost:3000,http://localhost:5173,http://localhost:8080,https://agencemenage.ma,https://www.agencemenage.ma,https://testsiteweb.agencemenage.ma,https://app.agencemenage.ma,https://profil.agencemenage.ma,https://feedback.agencemenage.ma'
     ).split(',') if origin
 ]
 
@@ -221,9 +228,15 @@ SPECTACULAR_SETTINGS = {
 D360_API_KEY = config('D360_API_KEY', default='')
 API_BASE_URL = config('API_BASE_URL', default='http://localhost:8000').rstrip('/')
 D360_API_URL = config('D360_API_URL', default='https://waba-v2.360dialog.io/messages')
+AGENCY_WHATSAPP_NOTIFICATION_NUMBERS = [
+    num.strip()
+    for num in config('AGENCY_WHATSAPP_NOTIFICATION_NUMBERS', default='').split(',')
+    if num.strip()
+]
 
 # ─── Resend & Frontend settings ──────────────────────────────────────────
 RESEND_API_KEY = config('RESEND_API_KEY', default=None)
+RESEND_FROM_EMAIL = config('RESEND_FROM_EMAIL', default='notification@agencemenage.ma')
 FRONTEND_URL = config('FRONTEND_URL', default='https://app.agencemenage.ma').rstrip('/')
 
 AUTHENTICATION_BACKENDS = [

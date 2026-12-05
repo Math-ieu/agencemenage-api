@@ -39,12 +39,19 @@ ATTACHMENT_PROFILES: dict[str, AttachmentProfile] = {
     "chantier": AttachmentProfile(
         code="chantier",
         label="Fin de chantier",
-        allowed_extensions=frozenset({".pdf", ".jpg", ".jpeg", ".png", ".webp"}),
-        allowed_mimes=frozenset({"application/pdf", "image/jpeg", "image/png", "image/webp"}),
+        allowed_extensions=frozenset({".pdf", ".doc", ".docx", ".jpg", ".jpeg", ".png", ".webp"}),
+        allowed_mimes=frozenset({
+            "application/pdf",
+            "application/msword",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "image/jpeg",
+            "image/png",
+            "image/webp",
+        }),
         max_file_size_bytes=10 * 1024 * 1024,  # 10 Mo
         max_files=5,
         retention_days=90,
-        allowed_types_human="PDF, JPG, PNG ou WEBP",
+        allowed_types_human="PDF, Word (DOC/DOCX) ou image JPG/PNG/WEBP",
     ),
     "post_sinistre": AttachmentProfile(
         code="post_sinistre",

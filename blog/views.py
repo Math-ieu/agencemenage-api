@@ -61,7 +61,7 @@ class PostViewSet(viewsets.ModelViewSet):
     queryset = Post.objects.all()
     permission_classes = [BlogPermission]
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
-    filterset_fields = ["status", "category", "author"]
+    filterset_fields = ["status", "category", "author", "is_featured"]
     search_fields = ["title", "excerpt", "content"]
     ordering_fields = ["created_at", "published_at", "title"]
     lookup_field = "slug"
