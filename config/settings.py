@@ -15,6 +15,10 @@ SECRET_KEY = config('SECRET_KEY', default='django-insecure-changeme')
 DEBUG = config('DEBUG', default=False, cast=bool)
 ALLOWED_HOSTS = config('ALLOWED_HOSTS', default='localhost,127.0.0.1,testserver,.railway.app,api.agencemenage.ma').split(',')
 
+# Reverse-proxy TLS (Railway / Cloudflare) : préserve https:// dans build_absolute_uri
+SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+USE_X_FORWARDED_HOST = True
+
 # Application definition
 INSTALLED_APPS = [
     'django.contrib.admin',
