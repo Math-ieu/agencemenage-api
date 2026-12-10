@@ -40,3 +40,30 @@ class PublicBlogProxyHttpsTests(TestCase):
                     featured.startswith("https://agencemenage-api.up.railway.app/"),
                     f"Expected https URL behind TLS proxy, got: {featured}",
                 )
+
+    def test_public_blog_list_exposes_related_services(self):
+        cat = Category.objects.create(name="Conseils", slug="conseils-list")
+        Post.objects.create(
+            title="Article avec services",
+            slug="article-avec-services",
+            content="<p>Contenu</p>",
+            excerpt="Extrait",
+            category=cat,
+            status=Post.PUBLISHED,
+            related_services=[
+                {"name": "Ménage standard", "url": "/services/particulier/menage-standard"},
+                {"name": "Grand ménage", "url": "/services/particulier/grand-menage"},
+            ],
+        )
+
+        res = self.client.get("/api/public/blog/posts/")
+        self.assertEqual(res.status_code, 200)
+        results = res.json().get("results", [])
+        self.assertEqual(len(results), 1)
+        self.assertEqual(
+            results[0].get("related_services"),
+            [
+                {"name": "Ménage standard", "url": "/services/particulier/menage-standard"},
+                {"name": "Grand ménage", "url": "/services/particulier/grand-menage"},
+            ],
+        )

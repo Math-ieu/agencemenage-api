@@ -52,6 +52,7 @@ class PostListSerializer(serializers.ModelSerializer):
             "featured_image",
             "banner_color",
             "tags",
+            "related_services",
             "author_name",
             "published_at",
             "created_at",
