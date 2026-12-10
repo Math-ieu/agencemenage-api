@@ -197,12 +197,20 @@ AUTH_COOKIE_HTTP_ONLY = True
 AUTH_COOKIE_SAMESITE = 'None' if not DEBUG else 'Lax'
 
 # ─── CORS ─────────────────────────────────────────────────────────────────
-CORS_ALLOWED_ORIGINS = [
+_REQUIRED_AGENCEMENAGE_ORIGINS = (
+    'https://agencemenage.ma',
+    'https://www.agencemenage.ma',
+    'https://testsiteweb.agencemenage.ma',
+    'https://app.agencemenage.ma',
+)
+
+_env_cors_origins = [
     origin.rstrip('/') for origin in config(
         'CORS_ALLOWED_ORIGINS',
         default='http://localhost:3000,http://localhost:5173,http://localhost:8080,https://agencemenage.ma,https://www.agencemenage.ma,https://testsiteweb.agencemenage.ma,https://app.agencemenage.ma,https://profil.agencemenage.ma,https://feedback.agencemenage.ma'
     ).split(',') if origin
 ]
+CORS_ALLOWED_ORIGINS = list(dict.fromkeys([*_env_cors_origins, *_REQUIRED_AGENCEMENAGE_ORIGINS]))
 
 CORS_ALLOW_CREDENTIALS = True
 
@@ -212,12 +220,13 @@ CORS_ALLOW_HEADERS = [
     'x-idempotency-key',
 ]
 
-CSRF_TRUSTED_ORIGINS = [
+_env_csrf_origins = [
     origin.rstrip('/') for origin in config(
         'CSRF_TRUSTED_ORIGINS',
         default='http://localhost:3000,http://localhost:5173,http://localhost:8080,https://agencemenage.ma,https://www.agencemenage.ma,https://testsiteweb.agencemenage.ma,https://app.agencemenage.ma,https://profil.agencemenage.ma,https://feedback.agencemenage.ma'
     ).split(',') if origin
 ]
+CSRF_TRUSTED_ORIGINS = list(dict.fromkeys([*_env_csrf_origins, *_REQUIRED_AGENCEMENAGE_ORIGINS]))
 
 # ─── DRF Spectacular (OpenAPI) ────────────────────────────────────────────
 SPECTACULAR_SETTINGS = {

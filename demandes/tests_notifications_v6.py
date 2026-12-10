@@ -641,13 +641,19 @@ class V6AllFormsNotificationsTests(TestCase):
         self.assertTrue(Demande.objects.filter(pk=res.json()["id"]).exists())
 
     def test_cors_preflight_allows_idempotency_key_header_for_public_forms(self):
-        for endpoint in ("/api/public/demand/", "/api/public/leads/"):
-            res = self.client.options(
-                endpoint,
-                HTTP_ORIGIN="http://localhost:3000",
-                HTTP_ACCESS_CONTROL_REQUEST_METHOD="POST",
-                HTTP_ACCESS_CONTROL_REQUEST_HEADERS="content-type,idempotency-key",
-            )
-            self.assertEqual(res.status_code, 200)
-            allowed = res.headers.get("Access-Control-Allow-Headers", "").lower()
-            self.assertIn("idempotency-key", allowed, f"CORS preflight blocked Idempotency-Key on {endpoint}: {allowed}")
+        for origin in ("http://localhost:3000", "https://testsiteweb.agencemenage.ma", "https://www.agencemenage.ma"):
+            for endpoint in ("/api/public/demand/", "/api/public/leads/"):
+                res = self.client.options(
+                    endpoint,
+                    HTTP_ORIGIN=origin,
+                    HTTP_ACCESS_CONTROL_REQUEST_METHOD="POST",
+                    HTTP_ACCESS_CONTROL_REQUEST_HEADERS="content-type,idempotency-key",
+                )
+                self.assertEqual(res.status_code, 200)
+                self.assertEqual(
+                    res.headers.get("Access-Control-Allow-Origin"),
+                    origin,
+                    f"CORS preflight did not allow origin {origin} on {endpoint}",
+                )
+                allowed = res.headers.get("Access-Control-Allow-Headers", "").lower()
+                self.assertIn("idempotency-key", allowed, f"CORS preflight blocked Idempotency-Key on {endpoint}: {allowed}")
