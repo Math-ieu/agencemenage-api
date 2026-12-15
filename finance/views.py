@@ -66,7 +66,80 @@ class FactureViewSet(viewsets.ModelViewSet):
     ordering = ['-created_at']
 
     def perform_create(self, serializer):
-        serializer.save(created_by=self.request.user)
+        from django.db import transaction
+        from demandes.crm_events_v6 import emit_sale_recorded
+
+        with transaction.atomic():
+            facture = serializer.save(created_by=self.request.user)
+            if facture.statut != Facture.ANNULE and (facture.montant_total or 0) > 0:
+                emit_sale_recorded(facture)
+
+    def perform_update(self, serializer):
+        from django.db import transaction
+        from demandes.crm_events_v6 import emit_refund_recorded, emit_sale_recorded
+
+        instance = serializer.instance
+        old_statut = instance.statut
+        old_total = instance.montant_total or 0
+        with transaction.atomic():
+            facture = serializer.save()
+            if old_statut != Facture.ANNULE and facture.statut == Facture.ANNULE and (facture.montant_paye or 0) > 0:
+                emit_refund_recorded(
+                    refund_key=f"facture_cancel:{facture.pk}",
+                    amount=facture.montant_paye,
+                    facture=facture,
+                    reason_raw="facture_cancelled",
+                )
+            elif facture.statut != Facture.ANNULE and (facture.montant_total or 0) > 0 and (
+                old_statut == Facture.ANNULE or old_total <= 0
+            ):
+                emit_sale_recorded(facture)
+
+    @action(detail=True, methods=['post'])
+    def refund(self, request, pk=None):
+        """Enregistre un remboursement réel (partiel ou total) sur facture -> refund_recorded P2."""
+        from decimal import Decimal, InvalidOperation
+        from django.db import transaction
+        from demandes.crm_events_v6 import emit_refund_recorded
+        import uuid
+
+        try:
+            amount = Decimal(str(request.data.get('montant') or request.data.get('amount') or '0'))
+        except (InvalidOperation, ValueError, TypeError):
+            return Response({'error': 'Montant de remboursement invalide.'}, status=400)
+
+        if amount <= 0:
+            return Response({'error': 'Le montant du remboursement doit être strictement positif.'}, status=400)
+
+        reason_code = str(request.data.get('reason_code') or 'refund')
+        refund_id = str(request.data.get('refund_id') or '').strip() or uuid.uuid4().hex[:12]
+
+        with transaction.atomic():
+            facture = Facture.objects.select_for_update().get(pk=self.get_object().pk)
+            current_paid = Decimal(str(facture.montant_paye or 0))
+            if current_paid > 0 and amount > current_paid:
+                return Response(
+                    {'error': 'Le remboursement ne peut pas dépasser le montant encaissé.'},
+                    status=400,
+                )
+            if current_paid > 0:
+                new_paid = max(Decimal('0.00'), current_paid - amount)
+                facture.montant_paye = new_paid
+                if facture.statut != Facture.ANNULE:
+                    if new_paid <= 0:
+                        facture.statut = Facture.EN_ATTENTE
+                    elif new_paid < Decimal(str(facture.montant_total or 0)):
+                        facture.statut = Facture.PARTIEL
+                facture.save(update_fields=['montant_paye', 'statut'])
+
+            emit_refund_recorded(
+                refund_key=f"facture:{facture.pk}:{refund_id}",
+                amount=amount,
+                facture=facture,
+                reason_raw=reason_code,
+            )
+
+        return Response(FactureSerializer(facture).data, status=200)
 
 
 class PaiementViewSet(viewsets.ModelViewSet):
@@ -137,6 +210,9 @@ class PaiementViewSet(viewsets.ModelViewSet):
 
             if facture.source == Facture.SOURCE_AIRBNB:
                 self._sync_airbnb_caisse_and_suspension(paiement, facture)
+
+            from demandes.crm_events_v6 import emit_payment_received
+            emit_payment_received(paiement, facture=facture)
 
     def _sync_airbnb_caisse_and_suspension(self, paiement, facture):
         if not getattr(paiement, '_skip_caisse_hook', False) and not EntreeCaisse.objects.filter(paiement=paiement).exists():
@@ -248,7 +324,21 @@ class EntreeCaisseViewSet(viewsets.ModelViewSet):
         return queryset
 
     def perform_create(self, serializer):
-        serializer.save(created_by=self.request.user)
+        from django.db import transaction
+        from demandes.crm_events_v6 import emit_refund_recorded
+
+        with transaction.atomic():
+            entry = serializer.save(created_by=self.request.user)
+            if entry.type_mouvement == EntreeCaisse.SORTIE and 'rembours' in str(entry.categorie or '').lower():
+                fact = getattr(entry.paiement, 'facture', None) if entry.paiement_id else None
+                emit_refund_recorded(
+                    refund_key=f"caisse:{entry.pk}",
+                    amount=entry.montant,
+                    facture=fact,
+                    demande=entry.demande,
+                    client=entry.client,
+                    reason_raw="refund",
+                )
 
     @action(detail=False, methods=['get'])
     def solde(self, request):

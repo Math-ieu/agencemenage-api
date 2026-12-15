@@ -213,3 +213,13 @@ wipe_database.py
 test_send_wa.py
 marketing/tests.py
 
+# Fichiers de tests
+tests.py
+test_*.py
+tests_*.py
+*_test.py
+*_tests.py
+tests/
+conftest.py
+
+

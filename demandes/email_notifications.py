@@ -666,6 +666,8 @@ def build_contact_lead_agency_email_job(lead_id: int) -> dict | None:
         ("E-mail", f'<a href="mailto:{_esc(lead.email)}" style="color:#0369a1;">{_esc(lead.email)}</a>' if lead.email else "Non renseigné", True),
         ("Ville(s)", lead.city or "Non précisée", False),
         ("Service / Motif", lead.service or channel_label, False),
+        ("Secteur d'activité", getattr(lead, "secteur_activite", "") or "", False),
+        ("Mode de contact préféré", getattr(lead, "mode_contact_prefere", "") or "", False),
         ("Référence de réservation (SAV)", lead.booking_reference or "", False),
         ("Page source", lead.source_page or "", False),
     ]

@@ -151,6 +151,8 @@ class Demande(models.Model):
     date_intervention = models.DateField(null=True, blank=True)
     heure_intervention = models.CharField(max_length=50, blank=True)
     preference_horaire = models.CharField(max_length=50, blank=True, verbose_name="Préférence horaire")
+    secteur_activite = models.CharField(max_length=120, blank=True, default='', db_index=True, verbose_name="Secteur d'activité")
+    mode_contact_prefere = models.CharField(max_length=40, blank=True, default='', db_index=True, verbose_name="Mode de contact préféré")
 
     # Pricing
     prix = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True, verbose_name="Prix")
@@ -247,6 +249,28 @@ class Demande(models.Model):
         unique=True,
         db_index=True,
         verbose_name="Clé d'idempotence",
+    )
+    idempotency_payload_hash = models.CharField(
+        max_length=64,
+        blank=True,
+        default='',
+        verbose_name="Empreinte payload idempotence",
+    )
+    request_id = models.CharField(
+        max_length=64,
+        null=True,
+        blank=True,
+        unique=True,
+        db_index=True,
+        verbose_name="Identifiant requête opaque",
+    )
+    event_id = models.CharField(
+        max_length=64,
+        null=True,
+        blank=True,
+        unique=True,
+        db_index=True,
+        verbose_name="Identifiant événement tracking",
     )
 
     # Provenance marketing (tracking.md — source classifiée, campagne, 1re/dernière source, IDs techniques non publics)
@@ -356,6 +380,12 @@ class Demande(models.Model):
 
         if self.montant_devis is None and self.prix is not None:
             self.montant_devis = self.prix
+
+        from .tracking_v6 import generate_event_id, generate_opaque_request_id
+        if not self.request_id:
+            self.request_id = generate_opaque_request_id("dem")
+        if not self.event_id:
+            self.event_id = generate_event_id()
 
         super().save(*args, **kwargs)
 
@@ -847,6 +877,20 @@ class ContactLead(models.Model):
     email = models.EmailField(blank=True, default='')
     city = models.CharField(max_length=150, blank=True, default='')
     service = models.CharField(max_length=150, blank=True, default='')
+    secteur_activite = models.CharField(
+        max_length=120,
+        blank=True,
+        default='',
+        db_index=True,
+        verbose_name="Secteur d'activité",
+    )
+    mode_contact_prefere = models.CharField(
+        max_length=40,
+        blank=True,
+        default='',
+        db_index=True,
+        verbose_name="Mode de contact préféré",
+    )
     booking_reference = models.CharField(
         max_length=80,
         blank=True,
@@ -861,6 +905,28 @@ class ContactLead(models.Model):
         unique=True,
         db_index=True,
         verbose_name="Clé d'idempotence",
+    )
+    idempotency_payload_hash = models.CharField(
+        max_length=64,
+        blank=True,
+        default='',
+        verbose_name="Empreinte payload idempotence",
+    )
+    request_id = models.CharField(
+        max_length=64,
+        null=True,
+        blank=True,
+        unique=True,
+        db_index=True,
+        verbose_name="Identifiant requête opaque",
+    )
+    event_id = models.CharField(
+        max_length=64,
+        null=True,
+        blank=True,
+        unique=True,
+        db_index=True,
+        verbose_name="Identifiant événement tracking",
     )
 
     statut = models.CharField(max_length=30, choices=STATUT_CHOICES, default=NOUVEAU, db_index=True)
@@ -916,6 +982,16 @@ class ContactLead(models.Model):
             and self.channel not in (self.CHANNEL_RECRUITMENT, self.CHANNEL_SAV)
         )
 
+    def save(self, *args, **kwargs):
+        from .tracking_v6 import generate_event_id, generate_opaque_request_id
+        if not self.request_id:
+            self.request_id = generate_opaque_request_id("lead")
+        if self.is_commercial_lead and not self.event_id:
+            self.event_id = generate_event_id()
+        elif not self.is_commercial_lead:
+            self.event_id = None
+        super().save(*args, **kwargs)
+
     def __str__(self):
         return f"{self.entity_name} — {self.service or self.get_channel_display()} ({self.get_statut_display()})"
 
@@ -960,6 +1036,123 @@ class PrivateAttachment(models.Model):
 
     def __str__(self):
         return f"[{self.form_type}] {self.original_name} ({self.id})"
+
+
+class BusinessEvent(models.Model):
+    """
+    Événement métier durable et immuable (Avenant RC3 Tracking V1.0 — TR-20).
+    Créé dans la même transaction atomique que l'entité source (Demande, ContactLead, etc.).
+    Ne stocke jamais de PII brute ni de secrets.
+    """
+    event_id = models.CharField(max_length=64, primary_key=True)
+    event_type = models.CharField(max_length=64, db_index=True)
+    entity_namespace = models.CharField(max_length=32)
+    entity_id = models.CharField(max_length=64)
+    transition_key = models.CharField(max_length=64)
+    occurred_at = models.DateTimeField(db_index=True)
+    request_id = models.CharField(max_length=64, blank=True, default='', db_index=True)
+    schema_version = models.CharField(max_length=16, default='1.0')
+    attribution_snapshot = models.JSONField(default=dict, blank=True)
+    eligibility = models.BooleanField(default=True)
+    consent_granted = models.BooleanField(default=False)
+    consent_reference = models.CharField(max_length=128, blank=True, default='', db_index=True)
+    consent_revoked_at = models.DateTimeField(null=True, blank=True)
+    environment = models.CharField(max_length=16, default='test')
+    payload = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-occurred_at']
+        verbose_name = 'Événement métier (Tracking)'
+        verbose_name_plural = 'Événements métier (Tracking)'
+        constraints = [
+            models.UniqueConstraint(
+                fields=['entity_namespace', 'entity_id', 'transition_key'],
+                name='uniq_business_event_entity_transition',
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.event_type} [{self.entity_namespace}:{self.entity_id}] ({self.event_id})"
+
+
+class OutboxDelivery(models.Model):
+    """
+    File de livraison transactionnelle Outbox vers les régies CAPI (TR-20 à TR-23).
+    Une livraison par (event_id, destination, destination_action) avec routage figé.
+    """
+    DEST_GOOGLE = 'google'
+    DEST_META = 'meta'
+    DEST_OPENAI = 'openai'
+    DESTINATION_CHOICES = [
+        (DEST_GOOGLE, 'Google Data Manager'),
+        (DEST_META, 'Meta CAPI'),
+        (DEST_OPENAI, 'OpenAI CAPI'),
+    ]
+
+    STATUS_PENDING = 'pending'
+    STATUS_PROCESSING = 'processing'
+    STATUS_RETRY = 'retry'
+    STATUS_ACCEPTED = 'accepted'
+    STATUS_CONFIRMED = 'confirmed'
+    STATUS_BLOCKED = 'blocked'
+    STATUS_FAILED = 'failed'
+    STATUS_EXPIRED = 'expired'
+    STATUS_CHOICES = [
+        (STATUS_PENDING, 'En attente'),
+        (STATUS_PROCESSING, 'En cours (lease)'),
+        (STATUS_RETRY, 'Nouvelle tentative planifiée'),
+        (STATUS_ACCEPTED, 'Accepté par la régie'),
+        (STATUS_CONFIRMED, 'Confirmé (diagnostics)'),
+        (STATUS_BLOCKED, 'Bloqué (consentement/flag)'),
+        (STATUS_FAILED, 'Échec définitif'),
+        (STATUS_EXPIRED, 'Fenêtre expirée'),
+    ]
+
+    delivery_id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    event = models.ForeignKey(
+        BusinessEvent,
+        on_delete=models.CASCADE,
+        related_name='deliveries',
+    )
+    destination = models.CharField(max_length=32, choices=DESTINATION_CHOICES, db_index=True)
+    destination_action = models.CharField(max_length=128)
+    routing_mode = models.CharField(max_length=32, default='hybrid')
+    status = models.CharField(
+        max_length=20,
+        choices=STATUS_CHOICES,
+        default=STATUS_PENDING,
+        db_index=True,
+    )
+    attempt_count = models.PositiveIntegerField(default=0)
+    max_attempts = models.PositiveIntegerField(default=8)
+    next_retry_at = models.DateTimeField(db_index=True)
+    lease_until = models.DateTimeField(null=True, blank=True, db_index=True)
+    worker_id = models.CharField(max_length=64, blank=True, default='')
+    last_error_code = models.CharField(max_length=64, blank=True, default='')
+    last_error_message = models.CharField(max_length=255, blank=True, default='')
+    provider_request_id = models.CharField(max_length=128, blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+    sent_at = models.DateTimeField(null=True, blank=True)
+    confirmed_at = models.DateTimeField(null=True, blank=True)
+    expires_at = models.DateTimeField(db_index=True)
+
+    class Meta:
+        ordering = ['next_retry_at', 'created_at']
+        verbose_name = 'Livraison Outbox CAPI'
+        verbose_name_plural = 'Livraisons Outbox CAPI'
+        constraints = [
+            models.UniqueConstraint(
+                fields=['event', 'destination', 'destination_action'],
+                name='uniq_outbox_event_dest_action',
+            ),
+        ]
+        indexes = [
+            models.Index(fields=['status', 'next_retry_at'], name='idx_outbox_status_retry'),
+        ]
+
+    def __str__(self):
+        return f"{self.destination}:{self.destination_action} [{self.status}] ({self.delivery_id})"
 
 
 @receiver(pre_save, sender=Demande)

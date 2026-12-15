@@ -31,6 +31,19 @@ def default_marrakech_services():
     return dict(DEFAULT_MARRAKECH_SERVICES)
 
 
+DEFAULT_KEY_FIGURES = [
+    {"key": "clients_abonnes", "value": "100", "label": "clients abonnés"},
+    {"key": "prestations_semaine", "value": "150", "label": "prestations / semaine"},
+    {"key": "conciergeries_partenaires", "value": "25", "label": "conciergeries partenaires"},
+    {"key": "logements_airbnb", "value": "75", "label": "logements Airbnb entretenus"},
+    {"key": "demandes_particuliers_mois", "value": "450", "label": "demandes de particuliers / mois"},
+]
+
+
+def default_key_figures():
+    return [dict(item) for item in DEFAULT_KEY_FIGURES]
+
+
 class SiteConfig(models.Model):
     """
     Configuration globale des coordonnées et informations affichées sur le site web.
@@ -71,7 +84,7 @@ class SiteConfig(models.Model):
     )
     phone_fixe_intl = models.CharField(
         max_length=50,
-        default="+212522200177",
+        default="+212522200239",
         blank=True,
         verbose_name="Téléphone fixe (format appel tel:+212...)"
     )
@@ -104,7 +117,7 @@ class SiteConfig(models.Model):
         verbose_name="Libellé Bureau Casablanca"
     )
     bureau_casa_address = models.TextField(
-        default="36 boulevard d’anfa, résidence Anafe A, etage 7",
+        default="36, boulevard d’Anfa, Résidence Anafee A, n°78, 7e étage, Casablanca",
         blank=True,
         verbose_name="Adresse Bureau Casablanca"
     )
@@ -162,7 +175,7 @@ class SiteConfig(models.Model):
     marrakech_status = models.CharField(
         max_length=20,
         choices=MARRAKECH_STATUS_CHOICES,
-        default='coming_soon',
+        default='active',
         verbose_name="Statut déploiement Marrakech"
     )
     marrakech_services = models.JSONField(
@@ -244,6 +257,19 @@ class SiteConfig(models.Model):
         default=default_zones_referentiel,
         blank=True,
         verbose_name="Référentiel des zones et frais de déplacement (194 quartiers)"
+    )
+
+    # Chiffres clés validés (V6 RC4 — Arbitrage A09 / R-02, modifiables sans code)
+    key_figures_period = models.CharField(
+        max_length=80,
+        default="Novembre 2026",
+        blank=True,
+        verbose_name="Période de référence des chiffres clés (ex. Novembre 2026)"
+    )
+    key_figures = models.JSONField(
+        default=default_key_figures,
+        blank=True,
+        verbose_name="Chiffres clés affichés sur le site"
     )
 
     updated_at = models.DateTimeField(auto_now=True)

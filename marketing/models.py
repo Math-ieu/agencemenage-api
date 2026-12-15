@@ -334,6 +334,32 @@ class Campaign(models.Model):
         return self.title
 
 
+class AdSpendEntry(models.Model):
+    """Saisie mensuelle des dépenses publicitaires (MAD) par canal/service/ville pour CPL / CAC / ROAS."""
+    month = models.CharField(max_length=7, db_index=True, help_text="Format YYYY-MM")
+    channel = models.CharField(max_length=64, db_index=True)
+    service = models.CharField(max_length=120, blank=True, default='', db_index=True)
+    city = models.CharField(max_length=80, blank=True, default='', db_index=True)
+    spend_mad = models.DecimalField(max_digits=12, decimal_places=2)
+    currency = models.CharField(max_length=10, default='MAD')
+    notes = models.CharField(max_length=255, blank=True, default='')
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='ad_spend_entries',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-month', 'channel', '-created_at']
+
+    def __str__(self):
+        return f"{self.month} | {self.channel} | {self.spend_mad} {self.currency}"
+
+
 from clients.models import ClientActionLog
 
 @receiver(post_save, sender=CommercialGesture)

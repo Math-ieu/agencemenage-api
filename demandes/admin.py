@@ -1,5 +1,5 @@
 from django.contrib import admin
-from .models import Demande, NRPLog, Document, AuditLog, ContactLead
+from .models import Demande, NRPLog, Document, AuditLog, ContactLead, BusinessEvent, OutboxDelivery
 
 
 class NRPLogInline(admin.TabularInline):
@@ -40,3 +40,19 @@ class ContactLeadAdmin(admin.ModelAdmin):
     ordering = ['-created_at']
     raw_id_fields = ['assigned_to', 'converted_demande', 'converted_by']
     readonly_fields = ['created_at', 'updated_at', 'converted_at']
+
+
+@admin.register(BusinessEvent)
+class BusinessEventAdmin(admin.ModelAdmin):
+    list_display = ['event_id', 'event_type', 'entity_namespace', 'entity_id', 'eligibility', 'consent_granted', 'environment', 'occurred_at']
+    list_filter = ['event_type', 'entity_namespace', 'eligibility', 'consent_granted', 'environment']
+    search_fields = ['event_id', 'request_id', 'entity_id', 'consent_reference']
+    readonly_fields = ['event_id', 'event_type', 'entity_namespace', 'entity_id', 'transition_key', 'occurred_at', 'request_id', 'schema_version', 'attribution_snapshot', 'payload', 'created_at']
+
+
+@admin.register(OutboxDelivery)
+class OutboxDeliveryAdmin(admin.ModelAdmin):
+    list_display = ['delivery_id', 'destination', 'destination_action', 'status', 'attempt_count', 'next_retry_at', 'sent_at', 'expires_at']
+    list_filter = ['destination', 'status', 'routing_mode']
+    search_fields = ['delivery_id', 'event__event_id', 'provider_request_id', 'last_error_code']
+    readonly_fields = ['delivery_id', 'event', 'created_at', 'sent_at', 'confirmed_at']

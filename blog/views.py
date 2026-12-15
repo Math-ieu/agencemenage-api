@@ -1,3 +1,5 @@
+from django.db.models import Q
+from django.utils import timezone
 from rest_framework import viewsets, permissions, filters
 from django_filters.rest_framework import DjangoFilterBackend
 from .models import Category, Post
@@ -81,4 +83,7 @@ class PostViewSet(viewsets.ModelViewSet):
                 or bool(perms & {"rediger_blog", "modifier_articles_blog", "publier_articles_blog"})
             ):
                 return Post.objects.all()
-        return Post.objects.filter(status=Post.PUBLISHED)
+        # R-05 / A04 : les articles programmés dans le futur restent masqués du public jusqu'à published_at
+        return Post.objects.filter(status=Post.PUBLISHED).filter(
+            Q(published_at__isnull=True) | Q(published_at__lte=timezone.now())
+        )

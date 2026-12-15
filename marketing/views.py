@@ -1,7 +1,7 @@
 from rest_framework import viewsets
 from rest_framework.permissions import IsAuthenticated
-from .models import PromoCode, CommercialGesture, Campaign
-from .serializers import PromoCodeSerializer, CommercialGestureSerializer, CampaignSerializer
+from .models import PromoCode, CommercialGesture, Campaign, AdSpendEntry
+from .serializers import PromoCodeSerializer, CommercialGestureSerializer, CampaignSerializer, AdSpendEntrySerializer
 
 class PromoCodeViewSet(viewsets.ModelViewSet):
     from accounts.permissions import RoleBasedPermission
@@ -322,4 +322,14 @@ class PublicPromoCodeValidateView(APIView):
             order_amount=request.data.get('order_amount', None),
         )
         return Response(result["payload"], status=result["status_code"])
+
+
+class AdSpendEntryViewSet(viewsets.ModelViewSet):
+    from accounts.permissions import RoleBasedPermission
+    queryset = AdSpendEntry.objects.all().order_by('-month', 'channel', '-created_at')
+    serializer_class = AdSpendEntrySerializer
+    permission_classes = [IsAuthenticated, RoleBasedPermission]
+
+    def perform_create(self, serializer):
+        serializer.save(created_by=self.request.user, currency='MAD')
 

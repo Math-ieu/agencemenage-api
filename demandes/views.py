@@ -2,6 +2,7 @@ from rest_framework import viewsets, status, filters
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated, AllowAny, BasePermission
+from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 from django_filters.rest_framework import DjangoFilterBackend
 from django.core.files.base import ContentFile
@@ -290,6 +291,27 @@ class DemandeViewSet(viewsets.ModelViewSet):
 
 
         if changes:
+            from .crm_events_v6 import (
+                emit_booking_cancelled,
+                emit_booking_confirmed,
+                emit_quote_accepted,
+                emit_quote_sent,
+                emit_subscription_created,
+            )
+            new_devis_statut = changes.get('devis_statut', {}).get('new')
+            if new_devis_statut == Demande.DEVIS_ENVOYE:
+                emit_quote_sent(demande)
+            elif new_devis_statut == Demande.DEVIS_ACCEPTE:
+                emit_quote_accepted(demande)
+
+            new_statut = changes.get('statut', {}).get('new')
+            if new_statut in (Demande.ENCOURS, Demande.PRES_CONFIRMEE):
+                emit_booking_confirmed(demande)
+                if demande.frequency == Demande.ABONNEMENT and demande.parent_demande_id is None:
+                    emit_subscription_created(demande)
+            elif new_statut in (Demande.ANNULE, Demande.RESILIE):
+                emit_booking_cancelled(demande, reason_raw=demande.avis_annulation)
+
             self._log_action(
                 self.request.user,
                 'update',
@@ -580,6 +602,11 @@ class DemandeViewSet(viewsets.ModelViewSet):
                 import logging
                 logging.getLogger(__name__).error(f"Error syncing child demands on validate for demande #{demande.id}: {e}", exc_info=True)
 
+        from .crm_events_v6 import emit_booking_confirmed, emit_subscription_created
+        emit_booking_confirmed(demande)
+        if demande.frequency == Demande.ABONNEMENT and demande.parent_demande_id is None:
+            emit_subscription_created(demande)
+
         self._log_action(request.user, 'valider', demande)
         return Response(DemandeSerializer(demande).data)
 
@@ -742,6 +769,8 @@ class DemandeViewSet(viewsets.ModelViewSet):
         demande.statut = Demande.ANNULE
         demande.avis_annulation = avis
         demande.save()
+        from .crm_events_v6 import emit_booking_cancelled
+        emit_booking_cancelled(demande, reason_raw=avis, cancel_type=cancel_type)
         self._log_action(request.user, 'annuler', demande, extra_data={'cancel_type': cancel_type})
         return Response(DemandeSerializer(demande).data)
 
@@ -2085,8 +2114,13 @@ class PublicDemandeCreateView(viewsets.GenericViewSet):
     throttle_scope = 'public_write'
 
     def create(self, request):
+        from django.conf import settings
         from django.db import IntegrityError, transaction
         from .notifications_v6 import dispatch_public_demande_notifications
+        from .tracking_v6 import (
+            build_demande_tracking_event,
+            compute_idempotency_payload_hash,
+        )
         from .validators_v6 import extract_idempotency_key
 
         payload = request.data.copy() if hasattr(request.data, 'copy') else (dict(request.data) if isinstance(request.data, dict) else {})
@@ -2095,11 +2129,33 @@ class PublicDemandeCreateView(viewsets.GenericViewSet):
         except ValueError as exc:
             return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
+        if getattr(settings, 'REQUIRE_PUBLIC_IDEMPOTENCY_KEY', False) and not idem_key:
+            return Response(
+                {'idempotency_key': "La clé d'idempotence est obligatoire pour enregistrer votre demande."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        payload_hash = compute_idempotency_payload_hash(payload, "demande")
+
         if idem_key:
             existing = Demande.objects.filter(idempotency_key=idem_key).first()
             if existing:
+                if existing.idempotency_payload_hash and existing.idempotency_payload_hash != payload_hash:
+                    return Response(
+                        {
+                            'detail': "Cette clé d'idempotence a déjà été utilisée pour une demande différente.",
+                            'code': 'idempotency_conflict',
+                        },
+                        status=status.HTTP_409_CONFLICT,
+                    )
                 return Response(
-                    {'id': existing.pk, 'statut': existing.statut, 'idempotent_replay': True},
+                    {
+                        'id': existing.pk,
+                        'statut': existing.statut,
+                        'request_id': existing.request_id,
+                        'event_id': existing.event_id,
+                        'idempotent_replay': True,
+                    },
                     status=status.HTTP_200_OK,
                 )
             payload['idempotency_key'] = idem_key
@@ -2107,13 +2163,46 @@ class PublicDemandeCreateView(viewsets.GenericViewSet):
         serializer = self.get_serializer(data=payload)
         serializer.is_valid(raise_exception=True)
         try:
-            demande = serializer.save()
+            with transaction.atomic():
+                demande = serializer.save(idempotency_payload_hash=payload_hash)
+                tracking_event = build_demande_tracking_event(demande)
+                if tracking_event is not None:
+                    from .outbox import record_business_event_and_outbox_atomic
+                    attr_with_ua = dict(demande.marketing_attribution or {})
+                    if attr_with_ua.get("consent_granted") and request.META.get("HTTP_USER_AGENT"):
+                        attr_with_ua["client_user_agent"] = str(request.META.get("HTTP_USER_AGENT"))[:300]
+                    record_business_event_and_outbox_atomic(
+                        event_id=demande.event_id,
+                        event_type="generate_lead",
+                        entity_namespace="demande",
+                        entity_id=demande.pk,
+                        transition_key="generate_lead",
+                        occurred_at=demande.created_at,
+                        request_id=demande.request_id,
+                        attribution=attr_with_ua,
+                        payload=tracking_event,
+                        eligibility=True,
+                    )
         except IntegrityError:
             if idem_key:
                 existing = Demande.objects.filter(idempotency_key=idem_key).first()
                 if existing:
+                    if existing.idempotency_payload_hash and existing.idempotency_payload_hash != payload_hash:
+                        return Response(
+                            {
+                                'detail': "Cette clé d'idempotence a déjà été utilisée pour une demande différente.",
+                                'code': 'idempotency_conflict',
+                            },
+                            status=status.HTTP_409_CONFLICT,
+                        )
                     return Response(
-                        {'id': existing.pk, 'statut': existing.statut, 'idempotent_replay': True},
+                        {
+                            'id': existing.pk,
+                            'statut': existing.statut,
+                            'request_id': existing.request_id,
+                            'event_id': existing.event_id,
+                            'idempotent_replay': True,
+                        },
                         status=status.HTTP_200_OK,
                     )
             raise
@@ -2121,10 +2210,17 @@ class PublicDemandeCreateView(viewsets.GenericViewSet):
         demande_id = demande.pk
         transaction.on_commit(lambda: dispatch_public_demande_notifications(demande_id))
 
-        return Response(
-            {'id': demande.pk, 'statut': demande.statut, 'idempotent_replay': False},
-            status=status.HTTP_201_CREATED,
-        )
+        body = {
+            'id': demande.pk,
+            'statut': demande.statut,
+            'request_id': demande.request_id,
+            'event_id': demande.event_id,
+            'idempotent_replay': False,
+        }
+        if tracking_event is not None:
+            body['tracking_event'] = tracking_event
+
+        return Response(body, status=status.HTTP_201_CREATED)
 
 
 class DocumentViewSet(viewsets.ModelViewSet):
@@ -2833,8 +2929,13 @@ class PublicContactLeadCreateView(viewsets.GenericViewSet):
     throttle_scope = 'public_write'
 
     def create(self, request):
+        from django.conf import settings
         from django.db import IntegrityError, transaction
         from .notifications_v6 import dispatch_public_contact_lead_notifications
+        from .tracking_v6 import (
+            build_contact_lead_tracking_event,
+            compute_idempotency_payload_hash,
+        )
         from .validators_v6 import extract_idempotency_key
 
         payload = request.data.copy() if hasattr(request.data, 'copy') else (dict(request.data) if isinstance(request.data, dict) else {})
@@ -2843,14 +2944,32 @@ class PublicContactLeadCreateView(viewsets.GenericViewSet):
         except ValueError as exc:
             return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
+        if getattr(settings, 'REQUIRE_PUBLIC_IDEMPOTENCY_KEY', False) and not idem_key:
+            return Response(
+                {'idempotency_key': "La clé d'idempotence est obligatoire pour enregistrer votre demande."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        payload_hash = compute_idempotency_payload_hash(payload, "lead")
+
         if idem_key:
             existing = ContactLead.objects.filter(idempotency_key=idem_key).first()
             if existing:
+                if existing.idempotency_payload_hash and existing.idempotency_payload_hash != payload_hash:
+                    return Response(
+                        {
+                            'detail': "Cette clé d'idempotence a déjà été utilisée pour une demande différente.",
+                            'code': 'idempotency_conflict',
+                        },
+                        status=status.HTTP_409_CONFLICT,
+                    )
                 return Response(
                     {
                         'id': existing.pk,
                         'statut': existing.statut,
                         'is_commercial_lead': existing.is_commercial_lead,
+                        'request_id': existing.request_id,
+                        'event_id': existing.event_id,
                         'idempotent_replay': True,
                     },
                     status=status.HTTP_200_OK,
@@ -2860,16 +2979,45 @@ class PublicContactLeadCreateView(viewsets.GenericViewSet):
         serializer = self.get_serializer(data=payload)
         serializer.is_valid(raise_exception=True)
         try:
-            lead = serializer.save()
+            with transaction.atomic():
+                lead = serializer.save(idempotency_payload_hash=payload_hash)
+                tracking_event = build_contact_lead_tracking_event(lead)
+                if tracking_event is not None:
+                    from .outbox import record_business_event_and_outbox_atomic
+                    attr_with_ua = dict(lead.marketing_attribution or {})
+                    if attr_with_ua.get("consent_granted") and request.META.get("HTTP_USER_AGENT"):
+                        attr_with_ua["client_user_agent"] = str(request.META.get("HTTP_USER_AGENT"))[:300]
+                    record_business_event_and_outbox_atomic(
+                        event_id=lead.event_id,
+                        event_type="generate_lead",
+                        entity_namespace="contact_lead",
+                        entity_id=lead.pk,
+                        transition_key="generate_lead",
+                        occurred_at=lead.created_at,
+                        request_id=lead.request_id,
+                        attribution=attr_with_ua,
+                        payload=tracking_event,
+                        eligibility=True,
+                    )
         except IntegrityError:
             if idem_key:
                 existing = ContactLead.objects.filter(idempotency_key=idem_key).first()
                 if existing:
+                    if existing.idempotency_payload_hash and existing.idempotency_payload_hash != payload_hash:
+                        return Response(
+                            {
+                                'detail': "Cette clé d'idempotence a déjà été utilisée pour une demande différente.",
+                                'code': 'idempotency_conflict',
+                            },
+                            status=status.HTTP_409_CONFLICT,
+                        )
                     return Response(
                         {
                             'id': existing.pk,
                             'statut': existing.statut,
                             'is_commercial_lead': existing.is_commercial_lead,
+                            'request_id': existing.request_id,
+                            'event_id': existing.event_id,
                             'idempotent_replay': True,
                         },
                         status=status.HTTP_200_OK,
@@ -2879,15 +3027,18 @@ class PublicContactLeadCreateView(viewsets.GenericViewSet):
         lead_id = lead.pk
         transaction.on_commit(lambda: dispatch_public_contact_lead_notifications(lead_id))
 
-        return Response(
-            {
-                'id': lead.pk,
-                'statut': lead.statut,
-                'is_commercial_lead': lead.is_commercial_lead,
-                'idempotent_replay': False,
-            },
-            status=status.HTTP_201_CREATED,
-        )
+        body = {
+            'id': lead.pk,
+            'statut': lead.statut,
+            'is_commercial_lead': lead.is_commercial_lead,
+            'request_id': lead.request_id,
+            'event_id': lead.event_id,
+            'idempotent_replay': False,
+        }
+        if tracking_event is not None:
+            body['tracking_event'] = tracking_event
+
+        return Response(body, status=status.HTTP_201_CREATED)
 
 
 class ContactLeadViewSet(viewsets.ModelViewSet):
@@ -2896,10 +3047,10 @@ class ContactLeadViewSet(viewsets.ModelViewSet):
     serializer_class = ContactLeadSerializer
     permission_classes = [IsAuthenticated, RoleBasedPermission]
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
-    filterset_fields = ['statut', 'segment', 'channel', 'assigned_to']
+    filterset_fields = ['statut', 'segment', 'channel', 'assigned_to', 'secteur_activite', 'mode_contact_prefere']
     search_fields = [
         'entity_name', 'contact_name', 'phone', 'email',
-        'city', 'service', 'notes', 'utm_campaign', 'gclid',
+        'city', 'service', 'secteur_activite', 'mode_contact_prefere', 'notes', 'utm_campaign', 'gclid',
     ]
     ordering_fields = ['created_at', 'updated_at', 'statut']
     ordering = ['-created_at']
@@ -2914,6 +3065,13 @@ class ContactLeadViewSet(viewsets.ModelViewSet):
             new_val = getattr(updated, f)
             if before[f] != new_val:
                 changed[f] = {'before': before[f], 'after': new_val}
+        if 'statut' in changed:
+            from .crm_events_v6 import emit_lead_lost, emit_lead_qualified
+            if updated.statut in (ContactLead.QUALIFIE, ContactLead.CONVERTI):
+                emit_lead_qualified(updated)
+            elif updated.statut == ContactLead.ARCHIVE:
+                emit_lead_lost(updated, reason_raw=str(self.request.data.get('lost_reason') or ''))
+
         AuditLog.objects.create(
             user=self.request.user,
             action='update_contact_lead',
@@ -3116,6 +3274,9 @@ class ContactLeadViewSet(viewsets.ModelViewSet):
                 ]
             )
 
+            from .crm_events_v6 import emit_lead_qualified
+            emit_lead_qualified(lead)
+
             AuditLog.objects.create(
                 user=request.user,
                 action='convert_contact_lead',
@@ -3310,3 +3471,82 @@ class PrivateAttachmentDownloadView(APIView):
         response['Cache-Control'] = 'private, no-store'
         response['Content-Disposition'] = f'attachment; filename="{safe_name}"'
         return response
+
+
+class OutboxHealthView(APIView):
+    """Diagnostics techniques Outbox CAPI sans PII — réservé aux administrateurs (TR-22 / R48)."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        role = getattr(request.user, 'role', None)
+        if not (getattr(request.user, 'is_superuser', False) or role == 'admin'):
+            return Response(
+                {'detail': "Accès réservé aux administrateurs."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        from .outbox import get_outbox_health_metrics
+        return Response(get_outbox_health_metrics(), status=status.HTTP_200_OK)
+
+
+class CrmRoasReportView(APIView):
+    """
+    Rapport Attribution & ROAS P2 (TR-14 / CR-08) :
+    - Agrège uniquement les BusinessEvent CRM & AdSpendEntry en MAD.
+    - Dénominateurs à 0 retournés à null (N/A en UI).
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from accounts.models import RolePermission
+        from accounts.permissions import map_role_to_db_key
+
+        user = request.user
+        role = getattr(user, 'role', None)
+        allowed = bool(getattr(user, 'is_superuser', False) or role in ('admin', 'moderateur', 'responsable_commercial'))
+        if not allowed:
+            db_role = map_role_to_db_key(role)
+            rp = RolePermission.objects.filter(role=db_role).first()
+            perms = rp.permissions if rp else []
+            allowed = 'consulter_marketing' in perms
+        if not allowed:
+            return Response(
+                {'detail': "Accès réservé aux utilisateurs autorisés Marketing / Direction."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        from .crm_events_v6 import compute_cohort_roas_report
+
+        report = compute_cohort_roas_report(
+            month=request.query_params.get('month'),
+            channel=request.query_params.get('channel'),
+            service=request.query_params.get('service'),
+            city=request.query_params.get('city'),
+            environment=request.query_params.get('environment'),
+        )
+        return Response(report, status=status.HTTP_200_OK)
+
+
+class PublicConsentRevokeView(APIView):
+    """
+    Endpoint public de retrait du consentement publicitaire (C05 / Loi 09-08 / TR-23).
+    Annule côté serveur les livraisons Outbox non encore acceptées liées à `consent_reference`.
+    """
+    permission_classes = [AllowAny]
+    authentication_classes = []
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'public_write'
+
+    def post(self, request):
+        ref = str(request.data.get('consent_reference') or '').strip()
+        if not ref or not ref.startswith('cndp_') or len(ref) < 8 or len(ref) > 128:
+            return Response(
+                {'detail': 'Référence de consentement invalide.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        from .outbox import revoke_consent_for_reference
+        cancelled = revoke_consent_for_reference(ref)
+        return Response(
+            {'revoked': True, 'cancelled_deliveries': cancelled},
+            status=status.HTTP_200_OK,
+        )

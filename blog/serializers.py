@@ -33,9 +33,18 @@ class PostImageSerializer(serializers.ModelSerializer):
         fields = ["id", "image", "alt", "caption", "order"]
 
 
+DEFAULT_PUBLIC_AUTHOR = "Équipe Agence Ménage"
+
+
+def resolve_public_author_name(post: Post) -> str:
+    """C18 / A05 : 'Équipe Agence Ménage' par défaut, personnalisable depuis le back-office."""
+    custom = (getattr(post, "author_display_name", "") or "").strip()
+    return custom or DEFAULT_PUBLIC_AUTHOR
+
+
 class PostListSerializer(serializers.ModelSerializer):
     category_name = serializers.CharField(source="category.name", read_only=True)
-    author_name = serializers.CharField(source="author.full_name", read_only=True)
+    author_name = serializers.SerializerMethodField()
     tags = TagSerializer(many=True, read_only=True)
 
     class Meta:
@@ -53,18 +62,26 @@ class PostListSerializer(serializers.ModelSerializer):
             "banner_color",
             "tags",
             "related_services",
+            "author_display_name",
             "author_name",
+            "meta_title",
+            "meta_description",
             "published_at",
             "created_at",
         ]
+
+    def get_author_name(self, obj):
+        return resolve_public_author_name(obj)
 
 
 class PostSerializer(serializers.ModelSerializer):
     category_details = CategorySerializer(source="category", read_only=True)
     author_details = AuthorSerializer(source="author", read_only=True)
+    author_name = serializers.SerializerMethodField()
     tags = TagSerializer(many=True, read_only=True)
     gallery = PostImageSerializer(many=True, read_only=True)
-    
+    slug = serializers.SlugField(required=False, allow_blank=True, max_length=250)
+
     # Write-only fields for complex related data
     tag_names = serializers.ListField(
         child=serializers.CharField(max_length=50),
@@ -75,7 +92,10 @@ class PostSerializer(serializers.ModelSerializer):
     class Meta:
         model = Post
         fields = "__all__"
-        read_only_fields = ["slug", "author", "published_at", "created_at", "updated_at"]
+        read_only_fields = ["author", "created_at", "updated_at"]
+
+    def get_author_name(self, obj):
+        return resolve_public_author_name(obj)
 
     def validate_content(self, value):
         return sanitize_blog_html(value)

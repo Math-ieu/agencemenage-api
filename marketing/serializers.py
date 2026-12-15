@@ -1,5 +1,6 @@
+import re
 from rest_framework import serializers
-from .models import PromoCode, CommercialGesture, Campaign
+from .models import PromoCode, CommercialGesture, Campaign, AdSpendEntry
 
 FORBIDDEN_DEMO_PROMO_CODES = {"DEMO", "DEMO10", "DEMO-BF26", "DEMO-NY27"}
 
@@ -94,3 +95,27 @@ class CampaignSerializer(serializers.ModelSerializer):
     class Meta:
         model = Campaign
         fields = '__all__'
+
+
+class AdSpendEntrySerializer(serializers.ModelSerializer):
+    class Meta:
+        model = AdSpendEntry
+        fields = '__all__'
+        read_only_fields = ['created_by', 'currency', 'created_at', 'updated_at']
+
+    def validate_month(self, value):
+        cleaned = str(value or '').strip()
+        if not re.match(r'^\d{4}-\d{2}$', cleaned):
+            raise serializers.ValidationError("Le mois doit être au format YYYY-MM.")
+        return cleaned
+
+    def validate_channel(self, value):
+        cleaned = str(value or '').strip()
+        if not cleaned:
+            raise serializers.ValidationError("Le canal est requis.")
+        return cleaned
+
+    def validate_spend_mad(self, value):
+        if value is None or value < 0:
+            raise serializers.ValidationError("La dépense publicitaire ne peut pas être négative.")
+        return value

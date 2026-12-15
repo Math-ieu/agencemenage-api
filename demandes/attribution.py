@@ -1,5 +1,5 @@
 """
-Normalisation et classification serveur de la provenance marketing (tracking.md).
+Normalisation et classification serveur de la provenance marketing (tracking.md + Avenant RC3 V1.0).
 Catégories officielles :
 - Google Ads
 - Meta Ads
@@ -45,6 +45,7 @@ def classify_source_label(data: dict) -> str:
     gbraid = _clean_str(data.get("gbraid"))
     wbraid = _clean_str(data.get("wbraid"))
     fbclid = _clean_str(data.get("fbclid"))
+    oppref = _clean_str(data.get("oppref"))
     src = _clean_str(data.get("utm_source")).lower()
     med = _clean_str(data.get("utm_medium")).lower()
     ref = _clean_str(data.get("referrer"), 500)
@@ -69,7 +70,7 @@ def classify_source_label(data: dict) -> str:
     if (src == "google" and (med == "organic" or not med)) or (not src and not med and bool(GOOGLE_REF_RE.match(ref))):
         return "Google naturel"
 
-    if src or med or (ref and not _is_own_host(ref)):
+    if oppref or src or med or (ref and not _is_own_host(ref)):
         return "Autre"
 
     if landing:
@@ -91,8 +92,11 @@ def _normalize_touch(raw) -> dict | None:
         "gbraid": _clean_str(raw.get("gbraid"), 255),
         "wbraid": _clean_str(raw.get("wbraid"), 255),
         "fbclid": _clean_str(raw.get("fbclid"), 255),
+        "oppref": _clean_str(raw.get("oppref"), 255),
         "landing_url": _clean_str(raw.get("landing_url"), 500),
+        "landing_path": _clean_str(raw.get("landing_path"), 255),
         "referrer": _clean_str(raw.get("referrer"), 500),
+        "referrer_host": _clean_str(raw.get("referrer_host"), 150),
         "captured_at": _clean_str(raw.get("captured_at"), 64),
     }
     if not any(v for k, v in touch.items() if k != "captured_at"):
@@ -103,13 +107,14 @@ def _normalize_touch(raw) -> dict | None:
 
 def normalize_marketing_attribution(raw_attr=None, fallback_fields: dict | None = None) -> dict:
     """
-    Construit un objet de provenance marketing propre et conforme Loi 09-08.
+    Construit un objet de provenance marketing propre et conforme Loi 09-08 / CNDP.
     - Si consent_granted est explicitement False : aucun identifiant publicitaire n'est stocké,
       et la source est classée "Inconnue" (jamais inventée).
     """
     raw = raw_attr if isinstance(raw_attr, dict) else {}
     fb = fallback_fields if isinstance(fallback_fields, dict) else {}
 
+    consent_ref = _clean_str(raw.get("consent_reference") or fb.get("consent_reference"), 128)
     consent_flag = raw.get("consent_granted")
     if consent_flag is False:
         return {
@@ -124,13 +129,25 @@ def normalize_marketing_attribution(raw_attr=None, fallback_fields: dict | None 
             "utm_content": "",
             "utm_term": "",
             "landing_url": "",
+            "landing_path": "",
             "referrer": "",
+            "referrer_host": "",
             "first_source_label": "Inconnue",
             "last_source_label": "Inconnue",
             "first_touch": None,
             "last_touch": None,
-            "technical_ids": {"gclid": "", "gbraid": "", "wbraid": "", "fbclid": ""},
+            "technical_ids": {
+                "gclid": "",
+                "gbraid": "",
+                "wbraid": "",
+                "fbclid": "",
+                "fbc": "",
+                "fbp": "",
+                "oppref": "",
+                "obref": "",
+            },
             "consent_granted": False,
+            "consent_reference": consent_ref,
         }
 
     merged = {
@@ -143,14 +160,16 @@ def normalize_marketing_attribution(raw_attr=None, fallback_fields: dict | None 
         "gbraid": _clean_str(raw.get("gbraid") or fb.get("gbraid"), 255),
         "wbraid": _clean_str(raw.get("wbraid") or fb.get("wbraid"), 255),
         "fbclid": _clean_str(raw.get("fbclid") or fb.get("fbclid"), 255),
+        "oppref": _clean_str(raw.get("oppref") or fb.get("oppref"), 255),
         "landing_url": _clean_str(raw.get("landing_url") or fb.get("landing_url"), 500),
+        "landing_path": _clean_str(raw.get("landing_path") or fb.get("landing_path"), 255),
         "referrer": _clean_str(raw.get("referrer") or fb.get("referrer"), 500),
+        "referrer_host": _clean_str(raw.get("referrer_host") or fb.get("referrer_host"), 150),
     }
 
     first_touch = _normalize_touch(raw.get("first_touch"))
     last_touch = _normalize_touch(raw.get("last_touch"))
 
-    # Si last_touch n'est pas fourni mais des champs UTM/click/landing sont présents, le construire
     if last_touch is None and any(merged.values()):
         last_touch = dict(merged)
         last_touch["source_label"] = classify_source_label(last_touch)
@@ -165,6 +184,7 @@ def normalize_marketing_attribution(raw_attr=None, fallback_fields: dict | None 
         or active.get("gbraid")
         or active.get("wbraid")
         or active.get("fbclid")
+        or active.get("oppref")
         or ""
     )
 
@@ -180,7 +200,9 @@ def normalize_marketing_attribution(raw_attr=None, fallback_fields: dict | None 
         "utm_content": _clean_str(active.get("utm_content"), 150),
         "utm_term": _clean_str(active.get("utm_term"), 150),
         "landing_url": _clean_str(active.get("landing_url"), 500),
+        "landing_path": _clean_str(active.get("landing_path"), 255),
         "referrer": _clean_str(active.get("referrer"), 500),
+        "referrer_host": _clean_str(active.get("referrer_host"), 150),
         "first_source_label": first_touch["source_label"] if first_touch else source_label,
         "last_source_label": last_touch["source_label"] if last_touch else source_label,
         "first_touch": first_touch,
@@ -190,6 +212,11 @@ def normalize_marketing_attribution(raw_attr=None, fallback_fields: dict | None 
             "gbraid": _clean_str(active.get("gbraid"), 255),
             "wbraid": _clean_str(active.get("wbraid"), 255),
             "fbclid": _clean_str(active.get("fbclid"), 255),
+            "fbc": _clean_str(raw.get("fbc") or fb.get("fbc"), 255),
+            "fbp": _clean_str(raw.get("fbp") or fb.get("fbp"), 255),
+            "oppref": _clean_str(active.get("oppref") or raw.get("oppref") or fb.get("oppref"), 255),
+            "obref": _clean_str(raw.get("obref") or fb.get("obref"), 255),
         },
         "consent_granted": bool(consent_flag) if consent_flag is not None else True,
+        "consent_reference": consent_ref,
     }

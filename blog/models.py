@@ -81,7 +81,25 @@ class Post(models.Model):
         null=True,
         related_name="blog_posts",
     )
-    
+    author_display_name = models.CharField(
+        max_length=120,
+        blank=True,
+        default="",
+        verbose_name="Signature auteur publique (défaut : Équipe Agence Ménage)",
+    )
+    meta_title = models.CharField(
+        max_length=160,
+        blank=True,
+        default="",
+        verbose_name="Meta Title SEO",
+    )
+    meta_description = models.CharField(
+        max_length=320,
+        blank=True,
+        default="",
+        verbose_name="Meta Description SEO",
+    )
+
     published_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)

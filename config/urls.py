@@ -20,7 +20,10 @@ from agents.views import AgentViewSet
 from demandes.views import (
     DemandeViewSet, PublicDemandeCreateView, AuditLogViewSet, DocumentViewSet,
     AppNotificationViewSet, FeteReligieuseViewSet, ContactLeadViewSet, PublicContactLeadCreateView,
-    PublicPricingQuoteView, PublicAttachmentUploadView, PrivateAttachmentDownloadView
+    PublicPricingQuoteView, PublicAttachmentUploadView, PrivateAttachmentDownloadView,
+    PublicConsentRevokeView,
+    OutboxHealthView,
+    CrmRoasReportView,
 )
 from missions.views import MissionViewSet
 from finance.views import FactureViewSet, PaiementViewSet, EntreeCaisseViewSet
@@ -71,7 +74,11 @@ urlpatterns = [
     path('api/public/pricing/quote', PublicPricingQuoteView.as_view(), name='public_pricing_quote_no_slash'),
     path('api/public/attachments/', PublicAttachmentUploadView.as_view(), name='public_attachment_upload'),
     path('api/public/attachments', PublicAttachmentUploadView.as_view(), name='public_attachment_upload_no_slash'),
+    path('api/public/consent/revoke/', PublicConsentRevokeView.as_view(), name='public_consent_revoke'),
+    path('api/public/consent/revoke', PublicConsentRevokeView.as_view(), name='public_consent_revoke_no_slash'),
     path('api/attachments/<uuid:attachment_id>/download/', PrivateAttachmentDownloadView.as_view(), name='private_attachment_download'),
+    path('api/tracking/outbox-health/', OutboxHealthView.as_view(), name='tracking_outbox_health'),
+    path('api/tracking/crm-roas-report/', CrmRoasReportView.as_view(), name='tracking_crm_roas_report'),
 
     # API routes
     path('api/', include(router.urls)),

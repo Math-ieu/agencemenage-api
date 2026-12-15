@@ -41,9 +41,17 @@ class WhatsAppService:
         """
         Sends a WhatsApp template message via 360 Dialog using urllib.
         """
+        if getattr(settings, 'NOTIFICATIONS_DISABLED', False):
+            logger.info("WhatsApp suppressed by NOTIFICATIONS_DISABLED (preprod isolation). template=%s", template_name)
+            return None
+
         if not settings.D360_API_KEY:
             logger.error("WhatsApp Error: D360_API_KEY is not configured.")
             return None
+
+        override_wa = (getattr(settings, 'NOTIFICATION_TEST_WHATSAPP_OVERRIDE', '') or '').strip()
+        if override_wa:
+            to = override_wa
 
         to = _normalize_whatsapp_recipient(to)
         if not to:

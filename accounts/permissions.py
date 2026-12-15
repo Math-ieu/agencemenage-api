@@ -485,6 +485,13 @@ class RoleBasedPermission(permissions.BasePermission):
                 return has_perm('consulter_marketing')
             return False
 
+        if view_name == 'AdSpendEntryViewSet':
+            if action in ['create', 'update', 'partial_update', 'destroy']:
+                return has_perm('creer_campagne') or has_perm('consulter_marketing')
+            elif action in ['list', 'retrieve']:
+                return has_perm('consulter_marketing')
+            return False
+
         # 9. Module Airbnb / Conciergerie
         if view_name in AIRBNB_VIEWSETS:
             return self._has_airbnb_permission(request, view_name, action, role)
@@ -1107,7 +1114,7 @@ class RoleBasedPermission(permissions.BasePermission):
         if view_name in [
             'UserViewSet', 'AgentViewSet', 'MissionViewSet', 'DocumentViewSet',
             'AuditLogViewSet', 'PromoCodeViewSet', 'CommercialGestureViewSet',
-            'CampaignViewSet', 'SiteConfigViewSet', 'ContactLeadViewSet',
+            'CampaignViewSet', 'AdSpendEntryViewSet', 'SiteConfigViewSet', 'ContactLeadViewSet',
         ]:
             return True
 

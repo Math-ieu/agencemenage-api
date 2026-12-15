@@ -223,7 +223,7 @@ def validate_schedule_constraints(
                 )
 
     sched = normalize_zone_text(scheduling_type)
-    if sched in ("fixed", "fixe", "heure fixe"):
+    if sched in ("fixed", "fixe", "heure fixe", "heure precise"):
         ft = str(fixed_time or "").strip()
         if not ft or not TIME_RE.match(ft):
             raise PricingValidationError(

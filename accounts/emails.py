@@ -35,12 +35,22 @@ def send_resend_email(to_email, subject, html_content, *, attachments=None, repl
     """
     Sends an email using Resend API (optionally with Base64 attachments and Reply-To).
     """
+    if getattr(settings, 'NOTIFICATIONS_DISABLED', False):
+        logger.info("Resend email suppressed by NOTIFICATIONS_DISABLED (preprod isolation). Subject=%s", _sanitize_subject(subject))
+        return False
+
     api_key = getattr(settings, 'RESEND_API_KEY', None)
     if not api_key:
         logger.warning("RESEND_API_KEY is not set. Cannot send email.")
         return False
 
-    recipients = _normalize_recipients(to_email)
+    override_email = (getattr(settings, 'NOTIFICATION_TEST_EMAIL_OVERRIDE', '') or '').strip()
+    if override_email:
+        recipients = _normalize_recipients(override_email)
+        subject = f"[PREPROD TEST] {subject}"
+    else:
+        recipients = _normalize_recipients(to_email)
+
     if not recipients:
         logger.warning("No valid recipient address provided. Cannot send email.")
         return False

@@ -1385,7 +1385,8 @@ class PublicDemandeCreateSerializer(serializers.ModelSerializer):
         model = Demande
         fields = [
             'service', 'segment', 'audience', 'frequency', 'frequency_label',
-            'date_intervention', 'heure_intervention', 'preference_horaire', 'prix', 'is_devis',
+            'date_intervention', 'heure_intervention', 'preference_horaire',
+            'secteur_activite', 'mode_contact_prefere', 'prix', 'is_devis',
             'formulaire_data', 'marketing_attribution', 'idempotency_key', 'attachment_ids',
             'client_nom', 'client_prenom', 'client_phone', 'client_email',
             'client_whatsapp', 'client_ville', 'client_quartier', 'client_address', 'client_entity',
@@ -1485,11 +1486,33 @@ class PublicDemandeCreateSerializer(serializers.ModelSerializer):
                 cleaned_fd.pop(forbidden_key, None)
             data['formulaire_data'] = cleaned_fd
 
-        # 4. Clean date_intervention
+        # 4. Clean date_intervention & nullable CharFields (C01: heure_intervention optionnelle hors Heure précise)
         date_val = data.get('date_intervention')
         if date_val is not None:
             if isinstance(date_val, str) and not date_val.strip():
                 data['date_intervention'] = None
+
+        for nullable_char_field in (
+            'heure_intervention',
+            'preference_horaire',
+            'frequency_label',
+            'secteur_activite',
+            'mode_contact_prefere',
+        ):
+            if nullable_char_field in data and data.get(nullable_char_field) is None:
+                data[nullable_char_field] = ''
+
+        # R-11 / A11 : auto-remplir secteur_activite et mode_contact_prefere depuis formulaire_data
+        fd_crm = data.get('formulaire_data')
+        if isinstance(fd_crm, dict):
+            if not str(data.get('secteur_activite') or '').strip():
+                sec_val = str(fd_crm.get('sector') or fd_crm.get('secteur') or fd_crm.get('secteur_activite') or '').strip()
+                if sec_val:
+                    data['secteur_activite'] = sec_val[:120]
+            if not str(data.get('mode_contact_prefere') or '').strip():
+                mc_val = str(fd_crm.get('contact_mode') or fd_crm.get('mode_contact_prefere') or '').strip().lower()
+                if mc_val:
+                    data['mode_contact_prefere'] = mc_val[:40]
 
         # 5. Fallback for client_nom / prenom if passed in formulaire_data
         if not data.get('client_nom'):
@@ -1555,8 +1578,19 @@ class PublicDemandeCreateSerializer(serializers.ModelSerializer):
             potential_duplicate = None
             client = None
 
-            # 1. Search for existing client by phone
-            existing_client = Client.objects.filter(phone=phone, is_archived=False).order_by('-created_at').first()
+            # 1. Search for existing client by canonical E.164 phone (plus legacy local format)
+            from .validators_v6 import get_phone_lookup_variants
+            phone_variants = get_phone_lookup_variants(phone)
+            existing_client = (
+                Client.objects.filter(phone__in=phone_variants, is_archived=False)
+                .order_by('-created_at')
+                .first()
+            )
+            if existing_client and existing_client.phone != phone:
+                # Normaliser silencieusement l'ancien format stocké vers E.164 canonique (C12)
+                if not Client.objects.filter(phone=phone).exclude(pk=existing_client.pk).exists():
+                    existing_client.phone = phone
+                    existing_client.save(update_fields=['phone'])
 
             if existing_client:
                 # 2. Check for name consistency
@@ -1850,7 +1884,8 @@ class PublicContactLeadCreateSerializer(serializers.ModelSerializer):
         model = ContactLead
         fields = [
             'segment', 'channel', 'entity_name', 'contact_name',
-            'phone', 'email', 'city', 'service', 'booking_reference', 'notes',
+            'phone', 'email', 'city', 'service', 'secteur_activite', 'mode_contact_prefere',
+            'booking_reference', 'notes',
             'source_page', 'landing_url', 'referrer', 'idempotency_key', 'attachment_ids',
             'utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term',
             'gclid', 'gbraid', 'wbraid', 'fbclid', 'marketing_attribution',
@@ -1863,6 +1898,8 @@ class PublicContactLeadCreateSerializer(serializers.ModelSerializer):
             'landing_url': 500,
             'referrer': 500,
             'booking_reference': 80,
+            'secteur_activite': 120,
+            'mode_contact_prefere': 40,
             'utm_source': 150,
             'utm_medium': 150,
             'utm_campaign': 150,
@@ -1873,6 +1910,22 @@ class PublicContactLeadCreateSerializer(serializers.ModelSerializer):
             'wbraid': 255,
             'fbclid': 255,
         }
+        for nullable_str in ('secteur_activite', 'mode_contact_prefere'):
+            if nullable_str in data and data.get(nullable_str) is None:
+                data[nullable_str] = ''
+
+        # R-11 / A11 : extraire secteur & mode de contact si transmis dans notes par un client existant
+        notes_raw = str(data.get('notes') or '')
+        if notes_raw:
+            import re as _re
+            if not str(data.get('secteur_activite') or '').strip():
+                m_sec = _re.search(r'(?im)^Secteur(?:\s+d[\'’]activit[ée])?\s*:\s*(.+)$', notes_raw)
+                if m_sec:
+                    data['secteur_activite'] = m_sec.group(1).strip()[:120]
+            if not str(data.get('mode_contact_prefere') or '').strip():
+                m_mc = _re.search(r'(?im)^Mode\s+de\s+contact(?:\s+(?:souhait[ée]|pr[ée]f[ée]r[ée]))?\s*:\s*(.+)$', notes_raw)
+                if m_mc:
+                    data['mode_contact_prefere'] = m_mc.group(1).strip().lower()[:40]
         for field_name, max_len in max_len_caps.items():
             val = data.get(field_name)
             if isinstance(val, str) and len(val) > max_len:
@@ -1997,7 +2050,8 @@ class ContactLeadSerializer(serializers.ModelSerializer):
         model = ContactLead
         fields = [
             'id', 'segment', 'channel', 'channel_display', 'is_commercial_lead',
-            'entity_name', 'contact_name', 'phone', 'email', 'city', 'service', 'booking_reference', 'notes',
+            'entity_name', 'contact_name', 'phone', 'email', 'city', 'service',
+            'secteur_activite', 'mode_contact_prefere', 'booking_reference', 'notes',
             'statut', 'statut_display', 'commercial_notes',
             'source_page', 'landing_url', 'referrer', 'idempotency_key',
             'utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term',

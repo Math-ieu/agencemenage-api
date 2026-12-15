@@ -4,7 +4,7 @@ from zoneinfo import ZoneInfo
 from django.utils import timezone
 from rest_framework import serializers
 
-from .models import SiteConfig, DEFAULT_MARRAKECH_SERVICES, default_marrakech_services
+from .models import SiteConfig, DEFAULT_MARRAKECH_SERVICES, default_marrakech_services, default_key_figures
 from .zones import default_zones_referentiel, validate_zones_referentiel
 
 
@@ -99,6 +99,8 @@ class PublicSiteConfigSerializer(serializers.ModelSerializer):
             "tiktok_url",
             "marrakech_status",
             "marrakech_services",
+            "key_figures",
+            "key_figures_period",
             "active_promo_banner",
             "updated_at",
         ]
@@ -112,6 +114,10 @@ class PublicSiteConfigSerializer(serializers.ModelSerializer):
         data["marrakech_services"] = _normalize_marrakech_services_dict(
             data.get("marrakech_services")
         )
+        if not isinstance(data.get("key_figures"), list) or not data.get("key_figures"):
+            data["key_figures"] = default_key_figures()
+        if not (data.get("key_figures_period") or "").strip():
+            data["key_figures_period"] = "Novembre 2026"
         return data
 
 

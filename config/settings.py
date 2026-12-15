@@ -252,10 +252,64 @@ RESEND_API_KEY = config('RESEND_API_KEY', default=None)
 RESEND_FROM_EMAIL = config('RESEND_FROM_EMAIL', default='notification@agencemenage.ma')
 FRONTEND_URL = config('FRONTEND_URL', default='https://app.agencemenage.ma').rstrip('/')
 
+# ─── Isolation Préproduction (C04) ───────────────────────────────────────
+# En préprod, neutraliser ou rediriger toute notification externe pour ne jamais contacter un tiers.
+NOTIFICATIONS_DISABLED = config('NOTIFICATIONS_DISABLED', default=False, cast=bool)
+NOTIFICATION_TEST_EMAIL_OVERRIDE = config('NOTIFICATION_TEST_EMAIL_OVERRIDE', default='').strip()
+NOTIFICATION_TEST_WHATSAPP_OVERRIDE = config('NOTIFICATION_TEST_WHATSAPP_OVERRIDE', default='').strip()
+
 AUTHENTICATION_BACKENDS = [
     'accounts.backends.EmailOrUsernameModelBackend',
     'django.contrib.auth.backends.ModelBackend',
 ]
+
+# ─── Tracking, Idempotence & Outbox CAPI (Avenant RC3 V1.0) ────────────────
+REQUIRE_PUBLIC_IDEMPOTENCY_KEY = config('REQUIRE_PUBLIC_IDEMPOTENCY_KEY', default=False, cast=bool)
+TRACKING_ENVIRONMENT = config('TRACKING_ENVIRONMENT', default='test' if DEBUG else 'production')
+
+# Feature flags CAPI par régie — TOUS À FALSE PAR DÉFAUT (TR-23 / G2)
+TRACKING_CAPI_GOOGLE_ENABLED = config('TRACKING_CAPI_GOOGLE_ENABLED', default=False, cast=bool)
+TRACKING_CAPI_META_ENABLED = config('TRACKING_CAPI_META_ENABLED', default=False, cast=bool)
+TRACKING_CAPI_OPENAI_ENABLED = config('TRACKING_CAPI_OPENAI_ENABLED', default=False, cast=bool)
+TRACKING_CAPI_P2_ENABLED = config('TRACKING_CAPI_P2_ENABLED', default=False, cast=bool)
+TRACKING_CAPI_VALIDATE_ONLY = config('TRACKING_CAPI_VALIDATE_ONLY', default=True, cast=bool)
+
+import json as _json
+
+# Paramètres worker Outbox Railway (TR-21)
+OUTBOX_WORKER_LEASE_SECONDS = config('OUTBOX_WORKER_LEASE_SECONDS', default=60, cast=int)
+OUTBOX_WORKER_MAX_ATTEMPTS = config('OUTBOX_WORKER_MAX_ATTEMPTS', default=8, cast=int)
+OUTBOX_WORKER_POLL_SECONDS = config('OUTBOX_WORKER_POLL_SECONDS', default=5, cast=int)
+OUTBOX_WORKER_BATCH_SIZE = config('OUTBOX_WORKER_BATCH_SIZE', default=25, cast=int)
+
+# Identifiants & secrets CAPI (à renseigner en Phase Dernière via secrets Railway)
+GOOGLE_ADS_CUSTOMER_ID = config('GOOGLE_ADS_CUSTOMER_ID', default='')
+GOOGLE_DATA_MANAGER_SERVICE_ACCOUNT_JSON = config('GOOGLE_DATA_MANAGER_SERVICE_ACCOUNT_JSON', default='')
+GOOGLE_DATA_MANAGER_SERVICE_ACCOUNT_FILE = config('GOOGLE_DATA_MANAGER_SERVICE_ACCOUNT_FILE', default='')
+GOOGLE_DATA_MANAGER_OAUTH_SCOPE = config(
+    'GOOGLE_DATA_MANAGER_OAUTH_SCOPE',
+    default='https://www.googleapis.com/auth/datamanager',
+)
+GOOGLE_DATA_MANAGER_ACCESS_TOKEN = config('GOOGLE_DATA_MANAGER_ACCESS_TOKEN', default='')
+GOOGLE_DATA_MANAGER_API_URL = config('GOOGLE_DATA_MANAGER_API_URL', default='https://datamanager.googleapis.com/v1/events:ingest')
+try:
+    GOOGLE_ADS_CONVERSION_ACTION_IDS = _json.loads(config('GOOGLE_ADS_CONVERSION_ACTION_IDS', default='{}') or '{}')
+except ValueError:
+    GOOGLE_ADS_CONVERSION_ACTION_IDS = {}
+try:
+    GOOGLE_ADS_CRM_ACTION_IDS = _json.loads(config('GOOGLE_ADS_CRM_ACTION_IDS', default='{}') or '{}')
+except ValueError:
+    GOOGLE_ADS_CRM_ACTION_IDS = {}
+
+META_CAPI_PIXEL_ID = config('META_CAPI_PIXEL_ID', default='2002890073925127')
+META_CAPI_ACCESS_TOKEN = config('META_CAPI_ACCESS_TOKEN', default='')
+META_CAPI_API_VERSION = config('META_CAPI_API_VERSION', default='v25.0')
+META_CAPI_TEST_EVENT_CODE = config('META_CAPI_TEST_EVENT_CODE', default='')
+
+OPENAI_CAPI_PIXEL_ID = config('OPENAI_CAPI_PIXEL_ID', default='GB6MKPUMptKTXWQXG96jFA')
+OPENAI_CAPI_SECRET_KEY = config('OPENAI_CAPI_SECRET_KEY', default='')
+OPENAI_CAPI_BASE_URL = config('OPENAI_CAPI_BASE_URL', default='https://bzr.openai.com/v1/events')
+OPENAI_ALLOW_OBREF = config('OPENAI_ALLOW_OBREF', default=True, cast=bool)
 
 # ─── Logging avec masquage automatique des secrets (V6 RC3 Section 7) ─────
 LOGGING = {
