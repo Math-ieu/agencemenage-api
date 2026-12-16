@@ -222,4 +222,10 @@ tests_*.py
 tests/
 conftest.py
 
+# Clés de compte de service GCP (SEC-01)
+agence-menage-tracking-*.json
+*service-account*.json
+*service_account*.json
+*gserviceaccount*.json
+
 
