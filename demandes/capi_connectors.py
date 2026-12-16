@@ -383,6 +383,7 @@ def build_google_data_manager_payload(delivery: OutboxDelivery) -> tuple[dict | 
             }
         ],
         "events": [event_obj],
+        "encoding": "HEX",
         "validateOnly": bool(getattr(settings, "TRACKING_CAPI_VALIDATE_ONLY", True)),
     }
     return body, None
