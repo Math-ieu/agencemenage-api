@@ -251,7 +251,11 @@ def default_http_post_json(
     timeout: int = 10,
 ) -> tuple[int, dict, dict[str, str]]:
     """Client HTTP JSON minimal basé sur urllib (aucune dépendance externe)."""
-    req_headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    req_headers = {
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+        "User-Agent": "AgenceMenage-CAPI/1.0 (+https://www.agencemenage.ma)",
+    }
     if headers:
         req_headers.update(headers)
     body_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8")
