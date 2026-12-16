@@ -13,7 +13,17 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 SECRET_KEY = config('SECRET_KEY', default='django-insecure-changeme')
 # True en local (.env), False en production
 DEBUG = config('DEBUG', default=False, cast=bool)
-ALLOWED_HOSTS = config('ALLOWED_HOSTS', default='localhost,127.0.0.1,testserver,.railway.app,api.agencemenage.ma').split(',')
+_REQUIRED_ALLOWED_HOSTS = (
+    'test-backoffice.agencemenage.ma',
+    'app.agencemenage.ma',
+)
+_env_allowed_hosts = [
+    h.strip() for h in config(
+        'ALLOWED_HOSTS',
+        default='localhost,127.0.0.1,testserver,.railway.app,test-backoffice.agencemenage.ma,app.agencemenage.ma'
+    ).split(',') if h.strip()
+]
+ALLOWED_HOSTS = list(dict.fromkeys([*_env_allowed_hosts, *_REQUIRED_ALLOWED_HOSTS]))
 
 # Reverse-proxy TLS (Railway / Cloudflare) : préserve https:// dans build_absolute_uri
 SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
@@ -195,12 +205,14 @@ SIMPLE_JWT = {
 AUTH_COOKIE_SECURE = not DEBUG
 AUTH_COOKIE_HTTP_ONLY = True
 AUTH_COOKIE_SAMESITE = 'None' if not DEBUG else 'Lax'
+AUTH_COOKIE_PARTITIONED = not DEBUG
 
 # ─── CORS ─────────────────────────────────────────────────────────────────
 _REQUIRED_AGENCEMENAGE_ORIGINS = (
     'https://agencemenage.ma',
     'https://www.agencemenage.ma',
     'https://testsiteweb.agencemenage.ma',
+    'https://test-backoffice.agencemenage.ma',
     'https://app.agencemenage.ma',
 )
 

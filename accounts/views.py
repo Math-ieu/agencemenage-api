@@ -11,8 +11,14 @@ from django.contrib.auth.tokens import default_token_generator
 from django.utils.http import urlsafe_base64_encode, urlsafe_base64_decode
 from django.utils.encoding import force_bytes, force_str
 from django.db.models import Q
+from http.cookies import Morsel
+from urllib.parse import urlsplit
 import hmac
 import secrets
+
+# Compatibilité CHIPS (attribut Partitioned) sur Python 3.12 / Django 5.2
+Morsel._reserved.setdefault('partitioned', 'Partitioned')
+Morsel._flags.add('partitioned')
 
 from .models import User, RolePermission, PasswordResetCode
 from .serializers import (
@@ -22,29 +28,130 @@ from .serializers import (
 from .emails import send_password_reset_email
 
 
-def set_jwt_cookies(response, access_token=None, refresh_token=None):
-    access_max_age = int(settings.SIMPLE_JWT['ACCESS_TOKEN_LIFETIME'].total_seconds())
-    refresh_max_age = int(settings.SIMPLE_JWT['REFRESH_TOKEN_LIFETIME'].total_seconds())
+def _is_same_site_request(request) -> bool:
+    """
+    Détermine si la requête provient de la même origine / du même site (ex. proxy
+    first-party Vercel `/api/*` sur `test-backoffice.agencemenage.ma` ou `app.agencemenage.ma`)
+    ou d'un appel cross-site direct vers Railway.
+    """
+    if request is None:
+        return False
+
+    sec_fetch_site = (request.headers.get('Sec-Fetch-Site') or '').strip().lower()
+    if sec_fetch_site in ('same-origin', 'same-site'):
+        return True
+    if sec_fetch_site == 'cross-site':
+        return False
+
+    origin = (request.headers.get('Origin') or '').strip()
+    if not origin:
+        return True
+
+    origin_host = (urlsplit(origin).hostname or '').lower()
+    if not origin_host:
+        return False
+
+    candidate_hosts = set()
+    try:
+        candidate_hosts.add(request.get_host().split(':')[0].lower())
+    except Exception:
+        pass
+
+    xfh = request.headers.get('X-Forwarded-Host') or ''
+    for part in xfh.split(','):
+        h = part.strip().split(':')[0].lower()
+        if h:
+            candidate_hosts.add(h)
+
+    return origin_host in candidate_hosts
+
+
+def _get_cookie_policy(request=None) -> dict:
+    secure = bool(getattr(settings, 'AUTH_COOKIE_SECURE', False))
+    httponly = bool(getattr(settings, 'AUTH_COOKIE_HTTP_ONLY', True))
+    default_samesite = getattr(settings, 'AUTH_COOKIE_SAMESITE', 'Lax')
+
+    if _is_same_site_request(request):
+        # Cookie first-party : SameSite=Lax (protection CSRF renforcée + immunisé
+        # contre le blocage des cookies tiers dans Chrome cloud / Incognito / Safari ITP).
+        return {
+            'secure': secure,
+            'httponly': httponly,
+            'samesite': 'Lax',
+            'partitioned': False,
+        }
+
+    # Appel cross-site direct : SameSite=None + Secure + Partitioned (CHIPS) en HTTPS.
+    use_partitioned = bool(
+        getattr(settings, 'AUTH_COOKIE_PARTITIONED', secure)
+        and secure
+        and str(default_samesite).lower() == 'none'
+    )
+    return {
+        'secure': secure,
+        'httponly': httponly,
+        'samesite': default_samesite,
+        'partitioned': use_partitioned,
+    }
+
+
+def _apply_partitioned_flag(response, cookie_key: str, partitioned: bool) -> None:
+    if partitioned and cookie_key in response.cookies:
+        response.cookies[cookie_key]['partitioned'] = True
+
+
+def set_jwt_cookies(response, access_token=None, refresh_token=None, request=None, remember_me=True):
+    policy = _get_cookie_policy(request)
+    # remember_me=True -> cookies persistants (durée de vie JWT)
+    # remember_me=False -> cookies de session navigateur (max_age=None : valides toute la session)
+    access_max_age = (
+        int(settings.SIMPLE_JWT['ACCESS_TOKEN_LIFETIME'].total_seconds())
+        if remember_me
+        else None
+    )
+    refresh_max_age = (
+        int(settings.SIMPLE_JWT['REFRESH_TOKEN_LIFETIME'].total_seconds())
+        if remember_me
+        else None
+    )
     if access_token:
         response.set_cookie(
             key='access_token',
             value=access_token,
             max_age=access_max_age,
             path='/',
-            secure=getattr(settings, 'AUTH_COOKIE_SECURE', False),
-            httponly=getattr(settings, 'AUTH_COOKIE_HTTP_ONLY', True),
-            samesite=getattr(settings, 'AUTH_COOKIE_SAMESITE', 'Lax')
+            secure=policy['secure'],
+            httponly=policy['httponly'],
+            samesite=policy['samesite'],
         )
+        _apply_partitioned_flag(response, 'access_token', policy['partitioned'])
     if refresh_token:
         response.set_cookie(
             key='refresh_token',
             value=refresh_token,
             max_age=refresh_max_age,
             path='/',
-            secure=getattr(settings, 'AUTH_COOKIE_SECURE', False),
-            httponly=getattr(settings, 'AUTH_COOKIE_HTTP_ONLY', True),
-            samesite=getattr(settings, 'AUTH_COOKIE_SAMESITE', 'Lax')
+            secure=policy['secure'],
+            httponly=policy['httponly'],
+            samesite=policy['samesite'],
         )
+        _apply_partitioned_flag(response, 'refresh_token', policy['partitioned'])
+
+
+def clear_jwt_cookies(response, request=None):
+    policy = _get_cookie_policy(request)
+    for key in ('access_token', 'refresh_token'):
+        response.set_cookie(
+            key=key,
+            value='',
+            max_age=0,
+            expires='Thu, 01 Jan 1970 00:00:00 GMT',
+            path='/',
+            secure=policy['secure'],
+            httponly=policy['httponly'],
+            samesite=policy['samesite'],
+        )
+        _apply_partitioned_flag(response, key, policy['partitioned'])
 
 
 class CustomTokenObtainPairSerializer(serializers.Serializer):
@@ -52,10 +159,12 @@ class CustomTokenObtainPairSerializer(serializers.Serializer):
     username = serializers.CharField(required=False, allow_blank=True)
     login = serializers.CharField(required=False, allow_blank=True)
     password = serializers.CharField(write_only=True)
+    remember_me = serializers.BooleanField(required=False, default=True)
 
     def validate(self, attrs):
         login_val = attrs.get('email') or attrs.get('username') or attrs.get('login')
         password = attrs.get('password')
+        remember_me = bool(attrs.get('remember_me', True))
 
         if not login_val:
             raise serializers.ValidationError("L'adresse e-mail ou le nom d'utilisateur est requis.")
@@ -69,10 +178,12 @@ class CustomTokenObtainPairSerializer(serializers.Serializer):
             raise serializers.ValidationError("Ce compte est inactif.")
 
         refresh = RefreshToken.for_user(self.user)
+        refresh['remember_me'] = remember_me
 
         data = {
             'refresh': str(refresh),
             'access': str(refresh.access_token),
+            'remember_me': remember_me,
             'user': UserSerializer(self.user).data
         }
         return data
@@ -87,9 +198,16 @@ class CustomTokenObtainPairView(TokenObtainPairView):
         if response.status_code == 200:
             access_token = response.data.get('access')
             refresh_token = response.data.get('refresh')
-            set_jwt_cookies(response, access_token, refresh_token)
+            remember_me = bool(response.data.pop('remember_me', True))
+            set_jwt_cookies(
+                response,
+                access_token,
+                refresh_token,
+                request=request,
+                remember_me=remember_me,
+            )
 
-            # On retire les tokens du payload JSON pour forcer l'usage des cookies exclusifs côté JS
+            # On retire les tokens du payload JSON pour forcer l'usage des cookies HttpOnly exclusifs côté JS
             if 'access' in response.data:
                 del response.data['access']
             if 'refresh' in response.data:
@@ -105,6 +223,13 @@ class CookieTokenRefreshView(TokenRefreshView):
         if not refresh_token:
             return Response({"detail": "Refresh token manquant dans les cookies."}, status=status.HTTP_401_UNAUTHORIZED)
 
+        remember_me = True
+        try:
+            incoming_refresh = RefreshToken(refresh_token)
+            remember_me = bool(incoming_refresh.get('remember_me', True))
+        except (InvalidToken, TokenError):
+            pass
+
         serializer = self.get_serializer(data={'refresh': refresh_token})
         try:
             serializer.is_valid(raise_exception=True)
@@ -113,18 +238,25 @@ class CookieTokenRefreshView(TokenRefreshView):
 
         access_token = serializer.validated_data.get('access')
         new_refresh_token = serializer.validated_data.get('refresh')
-        response = Response({}, status=status.HTTP_200_OK)
-        set_jwt_cookies(response, access_token, new_refresh_token)
+        response = Response({"detail": "ok"}, status=status.HTTP_200_OK)
+        set_jwt_cookies(
+            response,
+            access_token,
+            new_refresh_token,
+            request=request,
+            remember_me=remember_me,
+        )
         return response
 
 
 class LogoutView(APIView):
     """Supprime les cookies d'authentification."""
+    permission_classes = [AllowAny]
+    authentication_classes = []
+
     def post(self, request):
         response = Response({"message": "Déconnexion réussie"}, status=status.HTTP_200_OK)
-        samesite = getattr(settings, 'AUTH_COOKIE_SAMESITE', 'Lax')
-        response.delete_cookie('access_token', path='/', samesite=samesite)
-        response.delete_cookie('refresh_token', path='/', samesite=samesite)
+        clear_jwt_cookies(response, request=request)
         return response
 
 
