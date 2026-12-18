@@ -146,12 +146,14 @@ class SiteConfigSerializer(serializers.ModelSerializer):
             return default_marrakech_services()
         if not isinstance(value, dict):
             raise serializers.ValidationError("marrakech_services doit être un objet JSON.")
-        unknown_keys = set(value.keys()) - set(DEFAULT_MARRAKECH_SERVICES.keys())
+        # Ignorer proprement la clé historique retirée (garde_malade -> 410 Gone, CRM-W02)
+        cleaned = {k: v for k, v in value.items() if k != "garde_malade"}
+        unknown_keys = set(cleaned.keys()) - set(DEFAULT_MARRAKECH_SERVICES.keys())
         if unknown_keys:
             raise serializers.ValidationError(
                 f"Clés de services Marrakech non autorisées : {', '.join(sorted(unknown_keys))}."
             )
-        return _normalize_marrakech_services_dict(value)
+        return _normalize_marrakech_services_dict(cleaned)
 
     def validate_promo_banner_target_url(self, value):
         cleaned = (value or "").strip()

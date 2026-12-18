@@ -2,6 +2,7 @@ from rest_framework import viewsets, filters
 from rest_framework.response import Response
 from rest_framework.decorators import action
 from django_filters.rest_framework import DjangoFilterBackend
+from agencemenage.search_filters import CanonicalPhoneSearchFilter
 from .models import Client, ClientActionLog, ClientCommercialAssignment
 from .serializers import ClientSerializer, ClientListSerializer, ClientActionLogSerializer, ClientCommercialAssignmentSerializer
 from .filters import ClientFilter
@@ -9,7 +10,7 @@ from .filters import ClientFilter
 
 class ClientViewSet(viewsets.ModelViewSet):
     queryset = Client.objects.prefetch_related('demandes').filter(is_archived=False)
-    filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
+    filter_backends = [DjangoFilterBackend, CanonicalPhoneSearchFilter, filters.OrderingFilter]
 
     def get_queryset(self):
         user = self.request.user
@@ -40,7 +41,7 @@ class ClientViewSet(viewsets.ModelViewSet):
                 ).distinct()
         return qs
     filterset_class = ClientFilter
-    search_fields = ['first_name', 'last_name', 'entity_name', 'phone', 'email', 'neighborhood', 'city']
+    search_fields = ['first_name', 'last_name', 'entity_name', 'phone', 'whatsapp', 'email', 'neighborhood', 'city']
     ordering_fields = ['created_at', 'last_name', 'entity_name']
     ordering = ['-created_at']
 

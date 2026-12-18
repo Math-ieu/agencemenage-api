@@ -16,13 +16,12 @@ PROMO_BANNER_AUDIENCE_CHOICES = [
 ]
 
 DEFAULT_MARRAKECH_SERVICES = {
-    'menage_standard': False,
-    'grand_menage': False,
-    'menage_airbnb': False,
+    'menage_standard': True,
+    'grand_menage': True,
+    'menage_airbnb': True,
     'fin_chantier': False,
-    'garde_malade': False,
     'post_sinistre': False,
-    'entreprises': False,
+    'entreprises': True,
     'airbnb_linge': False,
 }
 

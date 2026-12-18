@@ -109,6 +109,45 @@ def get_phone_lookup_variants(e164_phone: str) -> list[str]:
     return list(dict.fromkeys(variants))
 
 
+def build_phone_search_variants(raw_query: str) -> list[str]:
+    """
+    Génère les variantes de recherche téléphone normalisées E.164 / local marocain (CRM-A08 / C12).
+    Permet par ex. à une recherche `06 64 33 14 63` ou `0664` de retrouver `+212664331463` et vice-versa.
+    """
+    normalized = normalize_arabic_digits(str(raw_query or "")).strip()
+    if not normalized:
+        return []
+    compact = re.sub(r"[\s().\-]+", "", normalized)
+    if not re.match(r"^\+?\d{3,}$", compact):
+        return []
+
+    variants: list[str] = [compact]
+    if compact.startswith("00") and len(compact) > 4:
+        variants.append("+" + compact[2:])
+        variants.append(compact[2:])
+        compact = "+" + compact[2:]
+
+    if compact.startswith("+2120") and len(compact) >= 6:
+        rest = compact[5:]
+        variants.extend([f"+212{rest}", f"212{rest}", f"0{rest}", rest])
+    elif compact.startswith("+212") and len(compact) >= 5:
+        rest = compact[4:]
+        variants.extend([f"212{rest}", f"0{rest}", rest])
+    elif compact.startswith("2120") and len(compact) >= 5:
+        rest = compact[4:]
+        variants.extend([f"+212{rest}", f"212{rest}", f"0{rest}", rest])
+    elif compact.startswith("212") and len(compact) >= 4:
+        rest = compact[3:]
+        variants.extend([f"+{compact}", f"0{rest}", rest])
+    elif compact.startswith("0") and len(compact) >= 3 and compact[1] in "5678":
+        rest = compact[1:]
+        variants.extend([f"+212{rest}", f"212{rest}", rest])
+    elif compact.startswith("+") and len(compact) >= 4:
+        variants.append(compact[1:])
+
+    return list(dict.fromkeys(v for v in variants if len(v) >= 3))
+
+
 def extract_idempotency_key(request=None, data=None) -> str | None:
     """
     Extrait la clé d'idempotence depuis l'en-tête HTTP `Idempotency-Key` / `X-Idempotency-Key`

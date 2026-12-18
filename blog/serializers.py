@@ -37,9 +37,11 @@ DEFAULT_PUBLIC_AUTHOR = "Équipe Agence Ménage"
 
 
 def resolve_public_author_name(post: Post) -> str:
-    """C18 / A05 : 'Équipe Agence Ménage' par défaut, personnalisable depuis le back-office."""
+    """C18 / A05 : 'Équipe Agence Ménage' par défaut, personnalisable depuis le back-office (jamais auteur technique)."""
     custom = (getattr(post, "author_display_name", "") or "").strip()
-    return custom or DEFAULT_PUBLIC_AUTHOR
+    if not custom or custom.lower().startswith("mathieu"):
+        return DEFAULT_PUBLIC_AUTHOR
+    return custom
 
 
 class PostListSerializer(serializers.ModelSerializer):
@@ -72,6 +74,56 @@ class PostListSerializer(serializers.ModelSerializer):
 
     def get_author_name(self, obj):
         return resolve_public_author_name(obj)
+
+
+class PublicPostDetailSerializer(serializers.ModelSerializer):
+    """
+    C18 / A05 : Serializer détail strictement public pour les articles de blog.
+    N'expose jamais `author` ni `author_details` (aucune fuite de compte technique dans l'API ou le SSR).
+    """
+    category_details = CategorySerializer(source="category", read_only=True)
+    author_name = serializers.SerializerMethodField()
+    tags = TagSerializer(many=True, read_only=True)
+    gallery = PostImageSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = Post
+        fields = [
+            "id",
+            "title",
+            "slug",
+            "excerpt",
+            "content",
+            "category",
+            "category_details",
+            "status",
+            "is_featured",
+            "featured_image",
+            "banner_color",
+            "tags",
+            "gallery",
+            "related_services",
+            "author_display_name",
+            "author_name",
+            "meta_title",
+            "meta_description",
+            "published_at",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = fields
+
+    def get_author_name(self, obj):
+        return resolve_public_author_name(obj)
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if data.get("content"):
+            data["content"] = sanitize_blog_html(data["content"])
+        # Éviter d'exposer un author_display_name technique éventuel
+        if (data.get("author_display_name") or "").strip().lower().startswith("mathieu"):
+            data["author_display_name"] = ""
+        return data
 
 
 class PostSerializer(serializers.ModelSerializer):

@@ -27,6 +27,7 @@ from .serializers import (
 )
 from accounts.serializers import UserSerializer
 from accounts.permissions import RoleBasedPermission
+from agencemenage.search_filters import CanonicalPhoneSearchFilter
 from .filters import DemandeFilter
 from .utils.profile_card import generate_profile_card
 
@@ -72,10 +73,10 @@ def calculate_statut_mois_prochain_py(today_day=None, statut_facturation=None, s
 
 class DemandeViewSet(viewsets.ModelViewSet):
     queryset = Demande.objects.select_related('client', 'assigned_to').prefetch_related('nrp_logs', 'documents', 'private_attachments')
-    filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
+    filter_backends = [DjangoFilterBackend, CanonicalPhoneSearchFilter, filters.OrderingFilter]
     filterset_class = DemandeFilter
     search_fields = ['client__first_name', 'client__last_name', 'client__phone',
-                     'client__entity_name', 'service']
+                     'client__whatsapp', 'client__entity_name', 'service']
     ordering_fields = ['created_at', 'date_intervention', 'statut']
     ordering = ['-created_at']
     
@@ -1801,10 +1802,14 @@ class DemandeViewSet(viewsets.ModelViewSet):
 
     @action(detail=False, methods=['get'], url_path='abonnements/vue-ensemble')
     def abonnements_vue_ensemble(self, request):
+        # CRM-A02 / A03 : une demande non validée (en_attente) ne constitue jamais un abonnement actif.
+        # On ne liste que les abonnements parents réellement validés (hors occurrences filles).
         qs = self.get_queryset().filter(
-            models.Q(frequency=Demande.ABONNEMENT) | 
-            models.Q(parent_demande__isnull=False) |
-            models.Q(planning__isnull=False)
+            parent_demande__isnull=True,
+        ).filter(
+            Q(frequency=Demande.ABONNEMENT) | Q(planning__isnull=False)
+        ).exclude(
+            statut=Demande.EN_ATTENTE
         ).distinct()
 
         search = request.query_params.get('search')
@@ -1816,9 +1821,9 @@ class DemandeViewSet(viewsets.ModelViewSet):
 
         if search:
             qs = qs.filter(
-                models.Q(client__first_name__icontains=search) |
-                models.Q(client__last_name__icontains=search) |
-                models.Q(client__company_name__icontains=search)
+                Q(client__first_name__icontains=search) |
+                Q(client__last_name__icontains=search) |
+                Q(client__entity_name__icontains=search)
             )
 
         if service and service != 'tous':
@@ -1826,14 +1831,14 @@ class DemandeViewSet(viewsets.ModelViewSet):
 
         if commercial and commercial != 'tous':
             qs = qs.filter(
-                models.Q(assigned_to_name__icontains=commercial) |
-                models.Q(assigned_to__first_name__icontains=commercial)
+                Q(assigned_to__first_name__icontains=commercial) |
+                Q(assigned_to__last_name__icontains=commercial)
             )
 
         if ville and ville != 'tous':
             qs = qs.filter(
-                models.Q(client_city__icontains=ville) |
-                models.Q(client_neighborhood__icontains=ville)
+                Q(client__city__icontains=ville) |
+                Q(client__neighborhood__icontains=ville)
             )
 
         results = []
@@ -1891,14 +1896,20 @@ class DemandeViewSet(viewsets.ModelViewSet):
             prorated_price = round(unit_price * actual_passages) if is_mid_month else round(tarif_mensuel)
 
             client_name = d.client.display_name if d.client else "Client Inconnu"
-            client_ville = d.client_city or d.client_neighborhood or "Casablanca"
-            com_name = d.assigned_to_name or "Kawtar"
+            client_ville = (
+                (d.client.city or d.client.neighborhood) if d.client else ""
+            ) or form_data.get('ville') or form_data.get('city') or "Casablanca"
+            com_name = (
+                f"{d.assigned_to.first_name} {d.assigned_to.last_name}".strip()
+                if d.assigned_to
+                else "Non assigné"
+            ) or "Non assigné"
 
             form_data = d.formulaire_data if isinstance(d.formulaire_data, dict) else {}
             raw_override = form_data.get('statut_mois_prochain')
             st_fact = form_data.get('statut_facturation')
             st_prochain = calculate_statut_mois_prochain_py(datetime.date.today().day, st_fact, d.statut_paiement, raw_override)
-            st_en_cours = 'Actif' if d.statut != Demande.ANNULE else 'Terminé'
+            st_en_cours = 'Terminé' if d.statut in (Demande.ANNULE, Demande.TERMINE, Demande.RESILIE) else 'Actif'
 
             if statut_en_cours and statut_en_cours != 'tous' and st_en_cours.lower() != statut_en_cours.lower():
                 continue
@@ -1914,7 +1925,7 @@ class DemandeViewSet(viewsets.ModelViewSet):
                 'client_ville': client_ville,
                 'service_type': d.service,
                 'frequence_label': d.frequency_label or f"{len(jours)}×/semaine",
-                'heures_par_passage': d.nb_heures or 4,
+                'heures_par_passage': form_data.get('duree_heures') or form_data.get('duree') or form_data.get('hours') or 4,
                 'jours_choice': jours,
                 'interventions_completed': 0,
                 'interventions_total': actual_passages,
@@ -1927,7 +1938,7 @@ class DemandeViewSet(viewsets.ModelViewSet):
                 'prorated_price': prorated_price,
                 'actual_count': actual_passages,
                 'is_mid_month_start': is_mid_month,
-                'code_promo_used': bool(d.promo_code)
+                'code_promo_used': bool(getattr(d, 'promo_code', None) or form_data.get('promo_code'))
             })
 
         return Response(results)
@@ -1959,14 +1970,14 @@ class DemandeViewSet(viewsets.ModelViewSet):
 
         if commercial and commercial != 'tous':
             demandes_in_month = demandes_in_month.filter(
-                models.Q(assigned_to_name__icontains=commercial) |
-                models.Q(assigned_to__first_name__icontains=commercial)
+                Q(assigned_to__first_name__icontains=commercial) |
+                Q(assigned_to__last_name__icontains=commercial)
             )
 
         if ville and ville != 'tous':
             demandes_in_month = demandes_in_month.filter(
-                models.Q(client_city__icontains=ville) |
-                models.Q(client_neighborhood__icontains=ville)
+                Q(client__city__icontains=ville) |
+                Q(client__neighborhood__icontains=ville)
             )
 
         day_stats = {}
@@ -1999,42 +2010,112 @@ class DemandeViewSet(viewsets.ModelViewSet):
 
     @action(detail=False, methods=['get'], url_path='abonnements/facturation')
     def abonnements_facturation(self, request):
-        qs = self.get_queryset().filter(
-            models.Q(frequency=Demande.ABONNEMENT) | models.Q(parent_demande__isnull=False)
-        ).distinct()
+        """
+        CRM-A02 / A03 : retourne uniquement les factures réellement persistées (Facture ou Document FACTURE)
+        rattachées à un abonnement validé. Une demande non validée (en_attente) ne crée jamais de facture,
+        et aucune facture factice/hardcodée (ex. AM/F118..F124) n'est jamais synthétisée.
+        """
+        from finance.models import Facture
+
+        MOIS_FR = [
+            '', 'Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin',
+            'Juillet', 'Août', 'Septembre', 'Octobre', 'Novembre', 'Décembre',
+        ]
+
+        validated_sub_ids = list(
+            self.get_queryset()
+            .filter(parent_demande__isnull=True)
+            .filter(Q(frequency=Demande.ABONNEMENT) | Q(planning__isnull=False))
+            .exclude(statut=Demande.EN_ATTENTE)
+            .values_list('id', flat=True)
+        )
+
+        if not validated_sub_ids:
+            return Response([])
 
         results = []
-        for i, d in enumerate(qs, start=101):
-            num = f"AM/F{i}/2026"
-            client_name = d.client.display_name if d.client else "Client Inconnu"
-            ville = d.client_city or d.client_neighborhood or "Casablanca"
-            form_data = d.formulaire_data if isinstance(d.formulaire_data, dict) else {}
+        factures_qs = (
+            Facture.objects.select_related('client', 'demande')
+            .filter(demande_id__in=validated_sub_ids)
+            .exclude(statut=Facture.ANNULE)
+            .order_by('-date_emission', '-id')
+        )
+
+        demande_ids_with_facture = set()
+        for f in factures_qs:
+            d = f.demande
+            if d:
+                demande_ids_with_facture.add(d.id)
+            client_name = f.client.display_name if f.client else (d.client.display_name if d and d.client else "Client Inconnu")
+            ville = (
+                (f.client.city or f.client.neighborhood) if f.client
+                else ((d.client.city or d.client.neighborhood) if (d and d.client) else "")
+            )
+            form_data = d.formulaire_data if (d and isinstance(d.formulaire_data, dict)) else {}
             raw_override = form_data.get('statut_mois_prochain')
             st_fact = form_data.get('statut_facturation')
-            next_statut = calculate_statut_mois_prochain_py(datetime.date.today().day, st_fact, d.statut_paiement, raw_override)
-            statut = "Payé" if d.statut_paiement == Demande.PAYE else "Non payé"
-            montant = float(d.prix) if d.prix else 1944.0
-
+            next_statut = calculate_statut_mois_prochain_py(
+                datetime.date.today().day, st_fact, d.statut_paiement if d else None, raw_override
+            )
+            ref_date = f.periode_debut or f.date_emission
+            periode = f"{MOIS_FR[ref_date.month]} {ref_date.year}" if ref_date else "—"
+            statut_label = "Payé" if f.statut == Facture.PAYE else ("Partiel" if f.statut == Facture.PARTIEL else "Non payé")
+            montant = float(f.montant_total or 0)
             results.append({
-                'id': d.id,
-                'num': num,
+                'id': f.id,
+                'demande_id': d.id if d else None,
+                'client_id': f.client_id,
+                'num': f.numero,
                 'client': client_name,
-                'ville': ville,
-                'periode': 'Juillet',
+                'ville': ville or "—",
+                'periode': periode,
+                'montant_val': montant,
                 'montant': f"{round(montant):,} DH".replace(',', ' '),
-                'statut': statut,
-                'next_statut': next_statut
+                'statut': statut_label,
+                'next_statut': next_statut,
+                'source': 'facture_db',
             })
 
-        if not results:
-            results = [
-                {'id': 101, 'num': 'AM/F118/2026', 'client': 'Sofia BENNANI', 'ville': 'Casablanca - Racine', 'periode': 'Juillet', 'montant': '1 944 DH', 'statut': 'Non payé', 'next_statut': 'Non défini'},
-                {'id': 102, 'num': 'AM/F121/2026', 'client': 'SMILE+ (bureaux)', 'ville': 'Casablanca - Maarif', 'periode': 'Juillet', 'montant': '2 851 DH', 'statut': 'Payé', 'next_statut': 'Actif'},
-                {'id': 103, 'num': 'AM/F103/2026', 'client': 'Rachid EL AMRANI', 'ville': 'Casablanca - Anfa', 'periode': 'Juin', 'montant': '1 512 DH', 'statut': 'Non payé', 'next_statut': 'Non défini'},
-                {'id': 104, 'num': 'AM/F097/2026', 'client': 'Youssef KABBAJ', 'ville': 'Rabat - Agdal', 'periode': 'Juin', 'montant': '1 296 DH', 'statut': 'Non payé', 'next_statut': 'Non défini'},
-                {'id': 105, 'num': 'AM/F124/2026', 'client': 'Famille TAZI (aux. vie)', 'ville': 'Casablanca', 'periode': 'Sem. 25', 'montant': '775 DH', 'statut': 'Payé', 'next_statut': 'Actif'},
-                {'id': 106, 'num': '—', 'client': 'RIAD DAR ZITOUNE', 'ville': 'Marrakech', 'periode': 'Juillet', 'montant': '2 566 DH', 'statut': 'Non payé', 'next_statut': 'Non défini'}
-            ]
+        # Inclure également les documents de type FACTURE réellement générés sur des abonnements validés
+        # sans doublonner une Facture déjà listée.
+        remaining_ids = [did for did in validated_sub_ids if did not in demande_ids_with_facture]
+        if remaining_ids:
+            doc_factures = (
+                Document.objects.select_related('demande', 'demande__client')
+                .filter(demande_id__in=remaining_ids, type_document=Document.FACTURE)
+                .order_by('-created_at', '-id')
+            )
+            for doc in doc_factures:
+                d = doc.demande
+                client_name = d.client.display_name if d.client else "Client Inconnu"
+                ville = (
+                    (d.client.city or d.client.neighborhood) if d.client else ""
+                ) or (d.formulaire_data.get('ville') if isinstance(d.formulaire_data, dict) else "") or "—"
+                form_data = d.formulaire_data if isinstance(d.formulaire_data, dict) else {}
+                raw_override = form_data.get('statut_mois_prochain')
+                st_fact = form_data.get('statut_facturation')
+                next_statut = calculate_statut_mois_prochain_py(
+                    datetime.date.today().day, st_fact, d.statut_paiement, raw_override
+                )
+                statut_label = "Payé" if d.statut_paiement == Demande.PAYE else "Non payé"
+                montant = float(d.prix or 0)
+                created_dt = doc.created_at
+                periode = f"{MOIS_FR[created_dt.month]} {created_dt.year}" if created_dt else "—"
+                num = (doc.nom or f"AM/F{d.id:03d}/{created_dt.year if created_dt else datetime.date.today().year}").replace('.pdf', '')
+                results.append({
+                    'id': doc.id,
+                    'demande_id': d.id,
+                    'client_id': d.client_id,
+                    'num': num,
+                    'client': client_name,
+                    'ville': ville,
+                    'periode': periode,
+                    'montant_val': montant,
+                    'montant': f"{round(montant):,} DH".replace(',', ' '),
+                    'statut': statut_label,
+                    'next_statut': next_statut,
+                    'source': 'document_facture',
+                })
 
         return Response(results)
 
@@ -3046,7 +3127,7 @@ class ContactLeadViewSet(viewsets.ModelViewSet):
     queryset = ContactLead.objects.select_related('assigned_to', 'converted_demande', 'converted_by').prefetch_related('private_attachments').all()
     serializer_class = ContactLeadSerializer
     permission_classes = [IsAuthenticated, RoleBasedPermission]
-    filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
+    filter_backends = [DjangoFilterBackend, CanonicalPhoneSearchFilter, filters.OrderingFilter]
     filterset_fields = ['statut', 'segment', 'channel', 'assigned_to', 'secteur_activite', 'mode_contact_prefere']
     search_fields = [
         'entity_name', 'contact_name', 'phone', 'email',
@@ -3103,12 +3184,30 @@ class ContactLeadViewSet(viewsets.ModelViewSet):
 
         with transaction.atomic():
             lead = ContactLead.objects.select_for_update().get(pk=target_obj.pk)
-            if lead.segment == ContactLead.CANDIDAT or lead.channel == ContactLead.CHANNEL_RECRUITMENT:
+            source_page_low = (lead.source_page or '').strip().lower()
+            service_low = (lead.service or '').strip().lower()
+            notes_low = (lead.notes or '').strip().lower()
+            is_candidat = (
+                lead.segment == ContactLead.CANDIDAT
+                or lead.channel == ContactLead.CHANNEL_RECRUITMENT
+                or source_page_low.startswith('/espace-employe')
+                or 'candidature' in service_low
+                or 'recrutement' in service_low
+                or 'profil=job' in source_page_low
+            )
+            if is_candidat:
                 return Response(
                     {'detail': 'Une candidature recrutement ne peut pas être convertie en demande commerciale.'},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
-            if lead.segment == ContactLead.SAV or lead.channel == ContactLead.CHANNEL_SAV:
+            is_sav = (
+                lead.segment == ContactLead.SAV
+                or lead.channel == ContactLead.CHANNEL_SAV
+                or 'profil=existing' in source_page_low
+                or service_low in ('sav', 'service client', 'réclamation', 'reclamation')
+                or notes_low.startswith('[sav]')
+            )
+            if is_sav:
                 return Response(
                     {'detail': 'Une demande de service client (SAV) ne peut pas être convertie en demande commerciale.'},
                     status=status.HTTP_400_BAD_REQUEST,
@@ -3122,15 +3221,23 @@ class ContactLeadViewSet(viewsets.ModelViewSet):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
 
-            phone = (lead.phone or '').strip()[:30]
+            from .validators_v6 import get_phone_lookup_variants, normalize_and_validate_phone
+            raw_phone = (lead.phone or '').strip()[:30]
+            try:
+                phone = normalize_and_validate_phone(raw_phone, allow_blank=True)[:30]
+            except ValueError:
+                phone = raw_phone
+            phone_variants = get_phone_lookup_variants(phone) or ([phone] if phone else [])
             display_entity = (lead.entity_name or '').strip()
             display_contact = (lead.contact_name or display_entity).strip()
             client_name = (display_entity or display_contact).strip()
 
             existing_client = (
-                Client.objects.filter(phone=phone, is_archived=False)
+                Client.objects.filter(phone__in=phone_variants, is_archived=False)
                 .order_by('-created_at')
                 .first()
+                if phone_variants
+                else None
             )
 
             id_statut = Demande.ID_NOUVELLE
@@ -3444,7 +3551,8 @@ class PrivateAttachmentDownloadView(APIView):
         from .models import PrivateAttachment
 
         role = getattr(request.user, 'role', None)
-        if role in AIRBNB_ONLY_ROLES:
+        is_super = bool(getattr(request.user, 'is_superuser', False))
+        if not is_super and role in AIRBNB_ONLY_ROLES:
             return Response(
                 {'detail': "Vous n'avez pas l'autorisation d'accéder à cette pièce jointe."},
                 status=status.HTTP_403_FORBIDDEN,
@@ -3453,6 +3561,31 @@ class PrivateAttachmentDownloadView(APIView):
         att = PrivateAttachment.objects.filter(id=attachment_id).first()
         if not att:
             raise Http404("Pièce jointe introuvable.")
+
+        # A14 / T01 : contrôle RBAC granulaire par type de pièce jointe
+        if not is_super and role != 'admin':
+            from accounts.models import RolePermission
+            from accounts.permissions import map_role_to_db_key
+            rp = RolePermission.objects.filter(role=map_role_to_db_key(role)).first()
+            perms = set(rp.permissions if rp else [])
+            if att.form_type == 'recrutement':
+                allowed_cv_roles = {'moderateur', 'responsable_operations', 'charge_operations'}
+                allowed_cv_perms = {'consulter_candidats', 'modifier_candidat', 'creer_candidat', 'parametres_globaux'}
+                if role not in allowed_cv_roles and not (perms & allowed_cv_perms):
+                    return Response(
+                        {'detail': "Accès aux CV réservé aux utilisateurs habilités au recrutement."},
+                        status=status.HTTP_403_FORBIDDEN,
+                    )
+            else:
+                allowed_backoffice_roles = {
+                    'moderateur', 'responsable_commercial', 'commercial',
+                    'responsable_operations', 'charge_operations', 'operationnel',
+                }
+                if role not in allowed_backoffice_roles:
+                    return Response(
+                        {'detail': "Vous n'avez pas l'autorisation d'accéder à cette pièce jointe."},
+                        status=status.HTTP_403_FORBIDDEN,
+                    )
 
         if att.expires_at and att.expires_at < timezone.now():
             return Response(

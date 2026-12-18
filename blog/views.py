@@ -3,7 +3,7 @@ from django.utils import timezone
 from rest_framework import viewsets, permissions, filters
 from django_filters.rest_framework import DjangoFilterBackend
 from .models import Category, Post
-from .serializers import CategorySerializer, PostListSerializer, PostSerializer
+from .serializers import CategorySerializer, PostListSerializer, PostSerializer, PublicPostDetailSerializer
 
 
 def _user_blog_perms(user):
@@ -68,21 +68,27 @@ class PostViewSet(viewsets.ModelViewSet):
     ordering_fields = ["created_at", "published_at", "title"]
     lookup_field = "slug"
 
+    def _is_blog_editor(self, user) -> bool:
+        if not user or not user.is_authenticated:
+            return False
+        perms = _user_blog_perms(user)
+        return bool(
+            user.is_staff
+            or user.role == "admin"
+            or (perms & {"rediger_blog", "modifier_articles_blog", "publier_articles_blog"})
+        )
+
     def get_serializer_class(self):
         if self.action == "list":
             return PostListSerializer
+        if self.action == "retrieve" and not self._is_blog_editor(getattr(self.request, "user", None)):
+            return PublicPostDetailSerializer
         return PostSerializer
 
     def get_queryset(self):
         user = self.request.user
-        if user and user.is_authenticated:
-            perms = _user_blog_perms(user)
-            if (
-                user.is_staff
-                or user.role == "admin"
-                or bool(perms & {"rediger_blog", "modifier_articles_blog", "publier_articles_blog"})
-            ):
-                return Post.objects.all()
+        if self._is_blog_editor(user):
+            return Post.objects.all()
         # R-05 / A04 : les articles programmés dans le futur restent masqués du public jusqu'à published_at
         return Post.objects.filter(status=Post.PUBLISHED).filter(
             Q(published_at__isnull=True) | Q(published_at__lte=timezone.now())
