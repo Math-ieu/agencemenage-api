@@ -54,7 +54,11 @@ router.register(r'blog/categories', CategoryViewSet, basename='blog-category')
 router.register(r'blog/posts', PostViewSet, basename='blog-post')
 
 urlpatterns = [
-    path('admin/', admin.site.urls),
+    *(
+        [path(getattr(settings, 'DJANGO_ADMIN_PATH', 'admin/'), admin.site.urls)]
+        if getattr(settings, 'DJANGO_ADMIN_ENABLED', True)
+        else []
+    ),
 
     # Public endpoint (no auth required — from website)
     path('api/public/demandes/', PublicDemandeCreateView.as_view({'post': 'create'}), name='public_demande_create'),

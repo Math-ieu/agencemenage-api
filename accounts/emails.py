@@ -51,6 +51,21 @@ def send_resend_email(to_email, subject, html_content, *, attachments=None, repl
     else:
         recipients = _normalize_recipients(to_email)
 
+    # I08 — Liste blanche fail-closed au dernier adaptateur hors production
+    from config.preprod_guards import get_qa_email_whitelist, is_production_tracking_env
+    if not is_production_tracking_env():
+        whitelist = get_qa_email_whitelist()
+        blocked = [r for r in recipients if r.lower() not in whitelist]
+        recipients = [r for r in recipients if r.lower() in whitelist]
+        if blocked:
+            logger.warning(
+                "[PREPROD_WHITELIST_BLOCKED] E-mail bloqué vers %d destinataire(s) hors liste blanche QA (Subject=%s).",
+                len(blocked),
+                _sanitize_subject(subject),
+            )
+        if not recipients:
+            return False
+
     if not recipients:
         logger.warning("No valid recipient address provided. Cannot send email.")
         return False
@@ -373,21 +388,6 @@ def send_holiday_suspension_email(commercial, client_name, fete_label, debut, fi
 
     html_content = get_base_html_template(subject, content)
 
-    resend_success = send_resend_email(email, subject, html_content)
-    if resend_success:
-        return True
-
-    try:
-        from django.core.mail import send_mail
-        send_mail(
-            subject=subject,
-            message=f"Alerte Jour Férié ({fete_label})\nClient: {client_name}\nPassage: {passage}\nPériode: {debut} au {fin}",
-            from_email=getattr(settings, 'DEFAULT_FROM_EMAIL', 'notification@agencemenage.ma'),
-            recipient_list=[email],
-            html_message=html_content,
-            fail_silently=True
-        )
-        return True
-    except Exception as e:
-        logger.error(f"Fallback send_mail failed: {e}")
-        return False
+    # I08 : ne jamais contourner send_resend_email (qui porte NOTIFICATIONS_DISABLED,
+    # NOTIFICATION_TEST_EMAIL_OVERRIDE et la liste blanche QA fail-closed).
+    return send_resend_email(email, subject, html_content)

@@ -10,8 +10,14 @@ class Command(BaseCommand):
     def add_arguments(self, parser):
         parser.add_argument('--date', type=str, help="Date du cycle de facturation (YYYY-MM-DD, défaut: aujourd'hui).")
         parser.add_argument('--client', type=int, help="ID client spécifique (optionnel).")
+        parser.add_argument('--dry-run', action='store_true', help="Mode simulation sans création de facture.")
 
     def handle(self, *args, **options):
+        from config.preprod_guards import should_block_auto_job
+        blocked, reason = should_block_auto_job('generer_factures_airbnb', dry_run=bool(options.get('dry_run')))
+        if blocked:
+            self.stdout.write(self.style.WARNING(reason))
+            return
         target_date = (
             datetime.strptime(options['date'], '%Y-%m-%d').date()
             if options.get('date')

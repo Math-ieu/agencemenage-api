@@ -58,6 +58,17 @@ class WhatsAppService:
             logger.warning("WhatsApp skipped: invalid target phone number for template %s.", template_name)
             return None
 
+        # I08 — Liste blanche fail-closed au dernier adaptateur hors production
+        from config.preprod_guards import get_qa_whatsapp_whitelist, is_production_tracking_env
+        if not is_production_tracking_env():
+            wa_whitelist = get_qa_whatsapp_whitelist()
+            if to not in wa_whitelist:
+                logger.warning(
+                    "[PREPROD_WHITELIST_BLOCKED] WhatsApp bloqué vers un numéro hors liste blanche QA (template=%s).",
+                    template_name,
+                )
+                return None
+
         payload = {
             "messaging_product": "whatsapp",
             "recipient_type": "individual",

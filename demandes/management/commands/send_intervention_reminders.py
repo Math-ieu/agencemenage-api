@@ -108,7 +108,15 @@ def generate_weeks_for_month_py(start_date, end_date, jours_intervention, heure_
 class Command(BaseCommand):
     help = "Envoie des rappels automatiques d'intervention 24h avant aux clients (WhatsApp) et à l'équipe Opérations (in-app)"
 
+    def add_arguments(self, parser):
+        parser.add_argument('--dry-run', action='store_true', help="Mode simulation sans rappel ni renouvellement.")
+
     def handle(self, *args, **options):
+        from config.preprod_guards import should_block_auto_job
+        blocked, reason = should_block_auto_job('send_intervention_reminders', dry_run=bool(options.get('dry_run')))
+        if blocked:
+            self.stdout.write(self.style.WARNING(reason))
+            return
         from django.utils import timezone
         today = timezone.localdate()
         tomorrow = today + datetime.timedelta(days=1)

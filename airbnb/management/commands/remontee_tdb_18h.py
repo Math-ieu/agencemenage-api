@@ -11,8 +11,14 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         parser.add_argument('--date', type=str, help="Date de référence (YYYY-MM-DD, défaut: aujourd'hui).")
+        parser.add_argument('--dry-run', action='store_true', help="Mode simulation sans remontée ni notification.")
 
     def handle(self, *args, **options):
+        from config.preprod_guards import should_block_auto_job
+        blocked, reason = should_block_auto_job('remontee_tdb_18h', dry_run=bool(options.get('dry_run')))
+        if blocked:
+            self.stdout.write(self.style.WARNING(reason))
+            return
         ref_date = (
             datetime.strptime(options['date'], '%Y-%m-%d').date()
             if options.get('date')

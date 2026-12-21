@@ -16,8 +16,14 @@ class Command(BaseCommand):
     def add_arguments(self, parser):
         parser.add_argument('--date', type=str, help="Date de référence (YYYY-MM-DD, défaut: aujourd'hui).")
         parser.add_argument('--hour', type=int, help="Heure simulée (0-23) pour le contrôle des retards/fin de journée.")
+        parser.add_argument('--dry-run', action='store_true', help="Mode simulation sans envoi ni mise à jour.")
 
     def handle(self, *args, **options):
+        from config.preprod_guards import should_block_auto_job
+        blocked, reason = should_block_auto_job('relances_execution_airbnb', dry_run=bool(options.get('dry_run')))
+        if blocked:
+            self.stdout.write(self.style.WARNING(reason))
+            return
         local_now = timezone.localtime()
         ref_date = (
             datetime.strptime(options['date'], '%Y-%m-%d').date()

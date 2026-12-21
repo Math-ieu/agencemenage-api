@@ -264,11 +264,24 @@ RESEND_API_KEY = config('RESEND_API_KEY', default=None)
 RESEND_FROM_EMAIL = config('RESEND_FROM_EMAIL', default='notification@agencemenage.ma')
 FRONTEND_URL = config('FRONTEND_URL', default='https://app.agencemenage.ma').rstrip('/')
 
-# ─── Isolation Préproduction (C04) ───────────────────────────────────────
+# ─── Isolation Préproduction (C04 / Lot 1 RC4 : I05, I08, C04-b) ─────────
 # En préprod, neutraliser ou rediriger toute notification externe pour ne jamais contacter un tiers.
 NOTIFICATIONS_DISABLED = config('NOTIFICATIONS_DISABLED', default=False, cast=bool)
 NOTIFICATION_TEST_EMAIL_OVERRIDE = config('NOTIFICATION_TEST_EMAIL_OVERRIDE', default='').strip()
 NOTIFICATION_TEST_WHATSAPP_OVERRIDE = config('NOTIFICATION_TEST_WHATSAPP_OVERRIDE', default='').strip()
+NOTIFICATION_QA_EMAIL_WHITELIST = [
+    addr.strip().lower()
+    for addr in config('NOTIFICATION_QA_EMAIL_WHITELIST', default='contact@agencemenage.ma').split(',')
+    if addr.strip()
+]
+NOTIFICATION_QA_WHATSAPP_WHITELIST = [
+    num.strip()
+    for num in config('NOTIFICATION_QA_WHATSAPP_WHITELIST', default='+212664331463').split(',')
+    if num.strip()
+]
+# Exposition /admin/ configurable (C04-b) : activée par défaut, désactivable via DJANGO_ADMIN_ENABLED=False
+DJANGO_ADMIN_ENABLED = config('DJANGO_ADMIN_ENABLED', default=True, cast=bool)
+DJANGO_ADMIN_PATH = config('DJANGO_ADMIN_PATH', default='admin/').strip('/') + '/'
 
 AUTHENTICATION_BACKENDS = [
     'accounts.backends.EmailOrUsernameModelBackend',
@@ -278,6 +291,12 @@ AUTHENTICATION_BACKENDS = [
 # ─── Tracking, Idempotence & Outbox CAPI (Avenant RC3 V1.0) ────────────────
 REQUIRE_PUBLIC_IDEMPOTENCY_KEY = config('REQUIRE_PUBLIC_IDEMPOTENCY_KEY', default=False, cast=bool)
 TRACKING_ENVIRONMENT = config('TRACKING_ENVIRONMENT', default='test' if DEBUG else 'production')
+# Neutralisation fail-closed des jobs automatiques (factures, relances, dispatch) hors production (I05)
+PREPROD_AUTO_JOBS_DISABLED = config(
+    'PREPROD_AUTO_JOBS_DISABLED',
+    default=(TRACKING_ENVIRONMENT != 'production'),
+    cast=bool,
+)
 
 # Feature flags CAPI par régie — TOUS À FALSE PAR DÉFAUT (TR-23 / G2)
 TRACKING_CAPI_GOOGLE_ENABLED = config('TRACKING_CAPI_GOOGLE_ENABLED', default=False, cast=bool)

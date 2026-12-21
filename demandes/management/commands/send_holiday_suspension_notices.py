@@ -14,8 +14,14 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         parser.add_argument('--horizon', type=int, default=7, help="Nombre de jours scannés en avant (défaut 7)")
+        parser.add_argument('--dry-run', action='store_true', help="Mode simulation sans notification.")
 
     def handle(self, *args, **options):
+        from config.preprod_guards import should_block_auto_job
+        blocked, reason = should_block_auto_job('send_holiday_suspension_notices', dry_run=bool(options.get('dry_run')))
+        if blocked:
+            self.stdout.write(self.style.WARNING(reason))
+            return
         horizon = options['horizon']
         today = datetime.date.today()
 

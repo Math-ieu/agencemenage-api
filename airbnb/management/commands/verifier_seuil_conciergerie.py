@@ -11,8 +11,14 @@ class Command(BaseCommand):
     def add_arguments(self, parser):
         parser.add_argument('--date', type=str, help="Date de contrôle (YYYY-MM-DD, défaut: aujourd'hui).")
         parser.add_argument('--apply-downgrade', action='store_true', help="Forcer la bascule tarif standard après préavis.")
+        parser.add_argument('--dry-run', action='store_true', help="Mode simulation sans reclassement ni préavis.")
 
     def handle(self, *args, **options):
+        from config.preprod_guards import should_block_auto_job
+        blocked, reason = should_block_auto_job('verifier_seuil_conciergerie', dry_run=bool(options.get('dry_run')))
+        if blocked:
+            self.stdout.write(self.style.WARNING(reason))
+            return
         today = (
             datetime.strptime(options['date'], '%Y-%m-%d').date()
             if options.get('date')
