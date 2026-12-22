@@ -261,7 +261,8 @@ def get_base_html_template(title, content):
       </div>
       <div class="footer">
         <p>Cet e-mail a été envoyé automatiquement. Merci de ne pas y répondre.</p>
-        <p>&copy; {timezone.now().year} Agence Ménage. Tous droits réservés.</p>
+        <p>&copy; {timezone.now().year} AGENCE MENAGE SARL AU — Capital 100 000 DH · RC Casablanca 704771 · IF 71002832 · ICE 003854034000063</p>
+        <p style="margin-top:4px;">Siège social : 96, bd d'Anfa, Rés. Le Printemps d'Anfa, 7e ét., n° 71 · Accueil commercial : 36, bd d'Anfa, Rés. Anafee A, n° 78, Casablanca · contact@agencemenage.ma</p>
       </div>
     </div>
   </div>

@@ -2,6 +2,7 @@ import uuid
 from datetime import timedelta
 from django.db import models
 from django.conf import settings
+from django.utils import timezone
 from clients.models import Client
 
 
@@ -544,16 +545,39 @@ class AuditLog(models.Model):
 
 
 class ProfilShare(models.Model):
-    """Lien unique généré pour partager un profil agent spécifique pour une demande."""
+    """Lien unique généré pour partager une fiche de mission minimale pour une demande (CNDP-08)."""
     import uuid
     uuid = models.UUIDField(default=uuid.uuid4, unique=True, db_index=True, editable=False)
     demande = models.ForeignKey(Demande, on_delete=models.CASCADE, related_name='shares')
     agent = models.ForeignKey('agents.Agent', on_delete=models.CASCADE, related_name='shares')
+    expires_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    revoked_at = models.DateTimeField(null=True, blank=True, db_index=True)
     created_at = models.DateTimeField(auto_now_add=True)
+
+    ENDED_DEMANDE_STATUTS = frozenset({'terminee', 'termine', 'annulee', 'annule', 'refusee', 'refuse'})
 
     class Meta:
         verbose_name = 'Partage de profil'
         ordering = ['-created_at']
+
+    def is_active(self) -> bool:
+        """Retourne False dès fin/annulation de mission, expiration, révocation ou désactivation de l'agent."""
+        now = timezone.now()
+        if self.revoked_at is not None:
+            return False
+        if self.expires_at is not None and now >= self.expires_at:
+            return False
+        if self.agent.is_archived or self.agent.statut == 'desactive':
+            return False
+        demande_statut = (getattr(self.demande, 'statut', '') or '').strip().lower()
+        if demande_statut in self.ENDED_DEMANDE_STATUTS:
+            return False
+        return True
+
+    def revoke(self):
+        if self.revoked_at is None:
+            self.revoked_at = timezone.now()
+            self.save(update_fields=['revoked_at'])
 
     def __str__(self):
         return f"Partage {self.agent} pour {self.demande}"
@@ -966,6 +990,16 @@ class ContactLead(models.Model):
         related_name='converted_contact_leads',
     )
 
+    # CNDP-05 / CNDP-06 / CNDP-07 : preuves de consentement recrutement & échéance de conservation fixe (sans redémarrage auto)
+    consent_application = models.BooleanField(default=False, verbose_name="Accord traitement candidature")
+    consent_future_missions = models.BooleanField(default=False, verbose_name="Accord futures missions (2 ans max hors CV)")
+    consent_language = models.CharField(max_length=16, blank=True, default='', verbose_name="Langue du consentement (fr/ary)")
+    consent_policy_version = models.CharField(max_length=64, blank=True, default='', verbose_name="Version texte consentement")
+    consent_captured_at = models.DateTimeField(null=True, blank=True, verbose_name="Horodatage consentement")
+    consent_withdrawn_at = models.DateTimeField(null=True, blank=True, verbose_name="Horodatage retrait consentement")
+    closed_at = models.DateTimeField(null=True, blank=True, verbose_name="Date de clôture du dossier")
+    retention_delete_after = models.DateTimeField(null=True, blank=True, db_index=True, verbose_name="Échéance suppression CNDP")
+
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -983,13 +1017,33 @@ class ContactLead(models.Model):
         )
 
     def save(self, *args, **kwargs):
+        from datetime import timedelta
         from .tracking_v6 import generate_event_id, generate_opaque_request_id
         if not self.request_id:
             self.request_id = generate_opaque_request_id("lead")
         if self.is_commercial_lead and not self.event_id:
             self.event_id = generate_event_id()
         elif not self.is_commercial_lead:
+            # CNDP-05 / CNDP-12 : aucune donnée publicitaire sur candidatures RH ni SAV
             self.event_id = None
+            self.gclid = ''
+            self.gbraid = ''
+            self.wbraid = ''
+            self.fbclid = ''
+            self.marketing_attribution = {}
+
+        # CNDP-07 : borne fixe 2 ans (730 j) à compter du dépôt pour candidatures avec accord futur (0 redémarrage auto)
+        if self.segment == self.CANDIDAT:
+            if self.statut == self.ARCHIVE and self.closed_at is None:
+                self.closed_at = timezone.now()
+            base_dt = self.created_at or self.consent_captured_at or timezone.now()
+            if self.consent_future_missions and self.consent_withdrawn_at is None:
+                max_deadline = base_dt + timedelta(days=730)
+                if self.retention_delete_after is None or self.retention_delete_after > max_deadline:
+                    self.retention_delete_after = max_deadline
+            elif self.closed_at is not None or self.consent_withdrawn_at is not None:
+                self.retention_delete_after = self.closed_at or self.consent_withdrawn_at or timezone.now()
+
         super().save(*args, **kwargs)
 
     def __str__(self):
@@ -1026,6 +1080,11 @@ class PrivateAttachment(models.Model):
         related_name='private_attachments',
     )
 
+    litigation_hold = models.BooleanField(
+        default=False,
+        db_index=True,
+        verbose_name="Gel litige isolé (exception purge 90 j / 180 j)",
+    )
     expires_at = models.DateTimeField(db_index=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -1034,8 +1093,40 @@ class PrivateAttachment(models.Model):
         verbose_name = 'Pièce jointe privée'
         verbose_name_plural = 'Pièces jointes privées'
 
+    def save(self, *args, **kwargs):
+        from datetime import timedelta
+        # CNDP-07 / CNDP-10 : plafond strict sans prolongation automatique (CV <= 180 j, devis/SAV <= 90 j)
+        base_dt = self.created_at or timezone.now()
+        max_days = 180 if self.form_type == 'recrutement' else 90
+        ceiling = base_dt + timedelta(days=max_days)
+        if not self.expires_at or self.expires_at > ceiling:
+            self.expires_at = ceiling
+        super().save(*args, **kwargs)
+
     def __str__(self):
         return f"[{self.form_type}] {self.original_name} ({self.id})"
+
+
+class DataErasureRegistry(models.Model):
+    """
+    Registre non nominatif (0 PII) des suppressions CNDP (CNDP-14) :
+    permet de vérifier et d'empêcher la réapparition d'un dossier effacé après restauration d'une sauvegarde.
+    """
+    entity_type = models.CharField(max_length=40, db_index=True)
+    entity_id = models.CharField(max_length=64, db_index=True)
+    subject_hash = models.CharField(max_length=64, blank=True, default='', db_index=True)
+    reason = models.CharField(max_length=64, default='cndp_erasure_request')
+    erased_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    notes = models.CharField(max_length=255, blank=True, default='')
+
+    class Meta:
+        ordering = ['-erased_at']
+        verbose_name = 'Registre de suppression CNDP'
+        verbose_name_plural = 'Registre de suppressions CNDP'
+        unique_together = [('entity_type', 'entity_id')]
+
+    def __str__(self):
+        return f"{self.entity_type}#{self.entity_id} ({self.reason})"
 
 
 class BusinessEvent(models.Model):

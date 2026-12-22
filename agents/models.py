@@ -115,6 +115,38 @@ class Agent(models.Model):
     fiche_antropometrique = models.FileField(upload_to='agents/fiches_antropometriques/', blank=True, null=True)
     is_archived = models.BooleanField(default=False, db_index=True)
     is_blacklisted = models.BooleanField(default=False, db_index=True, verbose_name="Blacklisté")
+
+    # CNDP-08 / CNDP-09 : matricule interne & consentements photo distincts (mission vs 4 supports publics)
+    matricule = models.CharField(
+        max_length=32,
+        blank=True,
+        default='',
+        db_index=True,
+        verbose_name="Matricule interne",
+    )
+    consent_mission_photo = models.BooleanField(
+        default=False,
+        verbose_name="Accord distinct photo sur fiche de mission client",
+    )
+    consent_mission_photo_at = models.DateTimeField(null=True, blank=True)
+    consent_mission_photo_revoked_at = models.DateTimeField(null=True, blank=True)
+
+    consent_public_site = models.BooleanField(default=False, verbose_name="Portrait public : site web")
+    consent_public_site_expires_at = models.DateTimeField(null=True, blank=True)
+    consent_public_site_revoked_at = models.DateTimeField(null=True, blank=True)
+
+    consent_public_organic = models.BooleanField(default=False, verbose_name="Portrait public : publications organiques")
+    consent_public_organic_expires_at = models.DateTimeField(null=True, blank=True)
+    consent_public_organic_revoked_at = models.DateTimeField(null=True, blank=True)
+
+    consent_public_paid_ads = models.BooleanField(default=False, verbose_name="Portrait public : campagnes publicitaires")
+    consent_public_paid_ads_expires_at = models.DateTimeField(null=True, blank=True)
+    consent_public_paid_ads_revoked_at = models.DateTimeField(null=True, blank=True)
+
+    consent_public_print = models.BooleanField(default=False, verbose_name="Portrait public : supports imprimés")
+    consent_public_print_expires_at = models.DateTimeField(null=True, blank=True)
+    consent_public_print_revoked_at = models.DateTimeField(null=True, blank=True)
+
     assigned_to = models.ForeignKey(
         'accounts.User',
         null=True,

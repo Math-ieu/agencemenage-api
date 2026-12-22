@@ -26,23 +26,29 @@ def _mask_cin(value: str) -> str:
 
 
 class PublicAgentProfileSerializer(serializers.ModelSerializer):
-    """Serializer strictement minimal pour l'affichage public via lien de partage."""
-    cin = serializers.SerializerMethodField()
+    """
+    Serializer strictement minimal pour la fiche de mission client via ProfilShare (CNDP-08) :
+    - Uniquement prénom, matricule interne, âge, poste, expérience et photo (si accord distinct actif).
+    - Jamais de nom complet, CIN, nationalité ni notes internes.
+    """
+    matricule = serializers.SerializerMethodField()
     age = serializers.SerializerMethodField()
     photo = serializers.SerializerMethodField()
     poste_display = serializers.CharField(source='get_poste_display', read_only=True)
-    operator_notes = serializers.SerializerMethodField()
 
     class Meta:
         model = Agent
         fields = [
-            'first_name', 'cin', 'nationality', 'age',
-            'photo', 'poste_display', 'experience_years', 'operator_notes',
+            'first_name', 'matricule', 'age',
+            'photo', 'poste_display', 'experience_years',
         ]
         read_only_fields = fields
 
-    def get_cin(self, obj):
-        return _mask_cin(getattr(obj, 'cin', ''))
+    def get_matricule(self, obj):
+        mat = (getattr(obj, 'matricule', '') or '').strip()
+        if mat:
+            return mat
+        return f"AM-{obj.pk:04d}" if obj.pk else ""
 
     def get_age(self, obj):
         if not obj.birth_date:
@@ -54,6 +60,9 @@ class PublicAgentProfileSerializer(serializers.ModelSerializer):
         return max(0, age)
 
     def get_photo(self, obj):
+        # CNDP-08 : fiche sans photo en cas de refus ou retrait d'accord photo de mission
+        if not getattr(obj, 'consent_mission_photo', False) or getattr(obj, 'consent_mission_photo_revoked_at', None) is not None:
+            return None
         field_name = obj.active_photo if obj.active_photo in ('photo', 'photo2') else 'photo'
         file_field = getattr(obj, field_name, None) or obj.photo
         if not file_field:
@@ -66,15 +75,6 @@ class PublicAgentProfileSerializer(serializers.ModelSerializer):
         if request and url and not url.startswith(('http://', 'https://')):
             return request.build_absolute_uri(url)
         return url
-
-    def get_operator_notes(self, obj):
-        if not obj.operator_notes:
-            return ''
-        lines = [
-            line for line in obj.operator_notes.splitlines()
-            if not EVAL_NOTE_LINE_RE.match(line.strip())
-        ]
-        return '\n'.join(lines).strip()
 
 
 class AgentExperienceSerializer(serializers.ModelSerializer):

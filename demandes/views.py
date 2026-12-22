@@ -3173,6 +3173,71 @@ class ContactLeadViewSet(viewsets.ModelViewSet):
             extra_data={'entity_name': entity_name},
         )
 
+    @action(detail=True, methods=['post'], url_path='withdraw-consent')
+    def withdraw_consent(self, request, pk=None):
+        """CNDP-06 : enregistre le retrait de l'accord futures missions avec horodatage et audit."""
+        lead = self.get_object()
+        now = timezone.now()
+        lead.consent_future_missions = False
+        lead.consent_withdrawn_at = now
+        if lead.statut == ContactLead.ARCHIVE or lead.closed_at is not None:
+            lead.retention_delete_after = now
+        lead.save(update_fields=['consent_future_missions', 'consent_withdrawn_at', 'retention_delete_after', 'updated_at'])
+        AuditLog.objects.create(
+            user=request.user,
+            action='withdraw_lead_consent',
+            model_name='ContactLead',
+            object_id=lead.pk,
+            extra_data={'withdrawn_at': now.isoformat()},
+        )
+        return Response({'status': 'withdrawn', 'withdrawn_at': now.isoformat()})
+
+    @action(detail=True, methods=['post'], url_path='erase-cndp')
+    def erase_cndp(self, request, pk=None):
+        """
+        CNDP-14 : suppression définitive d'un dossier (pièces jointes S3 + DB + lead)
+        avec inscription dans DataErasureRegistry (0 PII) pour empêcher toute réapparition après restauration.
+        """
+        import hashlib
+        from django.core.files.storage import default_storage
+        from .models import DataErasureRegistry
+
+        lead = self.get_object()
+        lead_id = lead.pk
+        reason = str(request.data.get('reason') or 'cndp_erasure_request')[:64]
+        subject_raw = f"{lead.phone}|{lead.email}".strip().lower()
+        subject_hash = hashlib.sha256(subject_raw.encode('utf-8')).hexdigest() if subject_raw else ''
+
+        deleted_files = 0
+        for att in lead.private_attachments.all():
+            try:
+                if att.storage_path and default_storage.exists(att.storage_path):
+                    default_storage.delete(att.storage_path)
+            except Exception:
+                pass
+            DataErasureRegistry.objects.update_or_create(
+                entity_type='private_attachment',
+                entity_id=str(att.id),
+                defaults={'subject_hash': subject_hash, 'reason': reason},
+            )
+            att.delete()
+            deleted_files += 1
+
+        DataErasureRegistry.objects.update_or_create(
+            entity_type='contact_lead',
+            entity_id=str(lead_id),
+            defaults={'subject_hash': subject_hash, 'reason': reason},
+        )
+        lead.delete()
+        AuditLog.objects.create(
+            user=request.user,
+            action='cndp_erase_contact_lead',
+            model_name='ContactLead',
+            object_id=lead_id,
+            extra_data={'reason': reason, 'deleted_attachments': deleted_files},
+        )
+        return Response({'status': 'erased', 'entity_id': lead_id, 'deleted_attachments': deleted_files})
+
     @action(detail=True, methods=['post'], url_path='convert')
     def convert(self, request, pk=None):
         """Convertit un ContactLead qualifié en Demande (is_devis=True) et crée/rattache le Client."""

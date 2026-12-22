@@ -19,21 +19,21 @@ from django.conf import settings
 
 # ── Infos agence ─────────────────────────────
 AGENCY_INFO = {
-    "name":          "Agence Ménage",
-    "address_line1": "36 Boulevard d'Anfa, Résidence Anafee A",
-    "address_line2": "Num 78, Casablanca",
-    "bureau_casa":   "36A Boulevard d'Anfa, 7ème étage",
-    "bureau_rabat":  "Avenue Hassan 2, centre commercial REDA porte G",
+    "name":          "AGENCE MENAGE SARL AU",
+    "address_line1": "Siège : 96, bd d'Anfa, Rés. Le Printemps d'Anfa, 7e ét., n° 71",
+    "address_line2": "Casablanca, Maroc",
+    "bureau_casa":   "Accueil : 36, bd d'Anfa, Rés. Anafee A, n° 78, 7e ét., Casablanca",
+    "bureau_rabat":  "Avenue Hassan II, centre commercial REDA porte G, appt. 49",
     "email":         "contact@agencemenage.ma",
-    "phone":         "0664331463",
-    "phone2":        "0522 200 177",
+    "phone":         "06 64 22 67 90 / WhatsApp 06 64 33 14 63",
+    "phone2":        "05 22 20 02 39",
     "rc":            "704771",
     "patente":       "35409085",
     "if_":           "71002832",
     "ice":           "003854034000063",
     "rib":           "011 780 0 00036 21 000139 83 89",
     "bank":          "Bank Of Africa",
-    "account_holder":"Agence Ménage",
+    "account_holder":"AGENCE MENAGE SARL AU",
 }
 
 # ── Couleurs ─────────────────────────────────

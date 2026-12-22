@@ -153,9 +153,45 @@ class AgentViewSet(viewsets.ModelViewSet):
         serializer = AgentAssignmentSerializer(assignments, many=True)
         return Response(serializer.data)
 
+    @action(detail=True, methods=['post'], url_path='revoke-consent')
+    def revoke_consent(self, request, pk=None):
+        """
+        CNDP-08 / CNDP-09 : révoque un consentement image précis (mission_photo ou l'un des 4 supports publics :
+        site, organic, paid_ads, print) avec horodatage et trace d'audit.
+        """
+        from django.utils import timezone
+        agent = self.get_object()
+        scope = str(request.data.get('scope') or '').strip().lower()
+        scope_map = {
+            'mission_photo': ('consent_mission_photo', 'consent_mission_photo_revoked_at'),
+            'site': ('consent_public_site', 'consent_public_site_revoked_at'),
+            'organic': ('consent_public_organic', 'consent_public_organic_revoked_at'),
+            'paid_ads': ('consent_public_paid_ads', 'consent_public_paid_ads_revoked_at'),
+            'print': ('consent_public_print', 'consent_public_print_revoked_at'),
+        }
+        if scope not in scope_map:
+            return Response(
+                {'detail': f"Périmètre invalide. Valeurs autorisées : {', '.join(scope_map.keys())}."},
+                status=400,
+            )
+        bool_field, revoked_field = scope_map[scope]
+        now = timezone.now()
+        setattr(agent, bool_field, False)
+        setattr(agent, revoked_field, now)
+        agent.save(update_fields=[bool_field, revoked_field, 'updated_at'])
+
+        AuditLog.objects.create(
+            user=request.user,
+            action='revoke_agent_image_consent',
+            model_name='Agent',
+            object_id=agent.pk,
+            extra_data={'scope': scope, 'revoked_at': now.isoformat()},
+        )
+        return Response({'status': 'revoked', 'scope': scope, 'revoked_at': now.isoformat()})
+
     @action(detail=False, methods=['get'], permission_classes=[AllowAny], url_path='by-share/(?P<share_uuid>[^/.]+)')
     def by_share(self, request, share_uuid=None):
-        """Récupérer un profil via son lien de partage unique."""
+        """Récupérer une fiche de mission minimale via lien unique (CNDP-08 : révoquée dès fin de mission)."""
         try:
             share = ProfilShare.objects.select_related(
                 'agent', 'demande', 'demande__client', 'demande__client__assigned_commercial'
@@ -163,20 +199,21 @@ class AgentViewSet(viewsets.ModelViewSet):
         except (ProfilShare.DoesNotExist, ValueError):
             return Response({'error': 'Lien invalide ou expiré'}, status=404)
 
-        if share.agent.is_archived or share.agent.statut == 'desactive':
-            return Response({'error': "Ce profil n'est plus disponible"}, status=404)
+        if not share.is_active():
+            return Response(
+                {'error': "Cette fiche de mission n'est plus disponible (mission terminée ou lien révoqué)."},
+                status=410,
+            )
 
         serializer = PublicAgentProfileSerializer(share.agent, context={'request': request})
         data = dict(serializer.data)
         data['demande_context'] = {
             'service': share.demande.service,
-            'client_name': share.demande.client.display_name if share.demande.client else 'Inconnu'
         }
-        
-        # Get the commercial's phone number
+
         commercial_phone = None
         if share.demande and share.demande.client and share.demande.client.assigned_commercial:
             commercial_phone = share.demande.client.assigned_commercial.phone
-            
+
         data['commercial_phone'] = commercial_phone
         return Response(data)

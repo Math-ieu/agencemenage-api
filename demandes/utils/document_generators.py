@@ -210,7 +210,7 @@ def generate_devis_pdf(data: dict) -> bytes:
         c.setFillColor(colors.HexColor("#888888"))
         c.setFont("Helvetica", 8)
         c.drawString(margin, footer_y + 2 * mm,
-                     "Agence Ménage — ICE: 00XXXXXXXXXX    www.agencemenage.ma")
+                     "AGENCE MENAGE SARL AU — Siège : 96 bd d'Anfa, Casablanca — RC 704771 · IF 71002832 · ICE 003854034000063 — contact@agencemenage.ma")
         c.drawString(margin, footer_y - 2 * mm,
                      "Ce devis est valable 30 jours à compter de sa date d'émission.")
 

@@ -104,6 +104,22 @@ class GrilleTarifaireVersionSerializer(serializers.ModelSerializer):
         return _format_user_name(obj.created_by)
 
 
+_BIEN_ACCESS_FIELDS = ('acces_detail', 'photo_acces')
+
+
+def _should_mask_bien_access(instance, role: str | None) -> bool:
+    """
+    CNDP-10 : codes d'accès absents des vues commerciales et masqués hors affectation active / bien résilié.
+    """
+    if not instance.is_active:
+        return True
+    if role in ('commercial', 'responsable_commercial', 'responsable_linge'):
+        return True
+    if role == 'runner':
+        return not instance.commandes.filter(statut__in=['assignee', 'en_cours']).exists()
+    return False
+
+
 class BienListSerializer(serializers.ModelSerializer):
     client_name = serializers.SerializerMethodField()
     client_phone = serializers.CharField(source='client.phone', read_only=True)
@@ -140,7 +156,9 @@ class BienListSerializer(serializers.ModelSerializer):
         if role == 'responsable_linge':
             return _strip_fields(data, _BIEN_LINGE_SENSITIVE_FIELDS)
         if role == 'runner':
-            return _strip_fields(data, _BIEN_RUNNER_HIDDEN_FIELDS)
+            data = _strip_fields(data, _BIEN_RUNNER_HIDDEN_FIELDS)
+        if _should_mask_bien_access(instance, role):
+            data = _strip_fields(data, _BIEN_ACCESS_FIELDS)
         return data
 
 
@@ -235,7 +253,9 @@ class BienDetailSerializer(serializers.ModelSerializer):
         if role == 'responsable_linge':
             return _strip_fields(data, _BIEN_LINGE_SENSITIVE_FIELDS)
         if role == 'runner':
-            return _strip_fields(data, _BIEN_RUNNER_HIDDEN_FIELDS)
+            data = _strip_fields(data, _BIEN_RUNNER_HIDDEN_FIELDS)
+        if _should_mask_bien_access(instance, role):
+            data = _strip_fields(data, _BIEN_ACCESS_FIELDS)
         return data
 
     def create(self, validated_data):

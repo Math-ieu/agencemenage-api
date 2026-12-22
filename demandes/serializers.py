@@ -1889,6 +1889,8 @@ class PublicContactLeadCreateSerializer(serializers.ModelSerializer):
             'source_page', 'landing_url', 'referrer', 'idempotency_key', 'attachment_ids',
             'utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term',
             'gclid', 'gbraid', 'wbraid', 'fbclid', 'marketing_attribution',
+            'consent_application', 'consent_future_missions', 'consent_language',
+            'consent_policy_version', 'consent_captured_at',
         ]
 
     def to_internal_value(self, data):
@@ -2057,6 +2059,9 @@ class ContactLeadSerializer(serializers.ModelSerializer):
             'utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term',
             'gclid', 'gbraid', 'wbraid', 'fbclid', 'marketing_attribution',
             'private_attachments',
+            'consent_application', 'consent_future_missions', 'consent_language',
+            'consent_policy_version', 'consent_captured_at', 'consent_withdrawn_at',
+            'closed_at', 'retention_delete_after',
             'assigned_to', 'assigned_to_name',
             'converted_demande', 'converted_demande_statut',
             'converted_at', 'converted_by', 'converted_by_name',

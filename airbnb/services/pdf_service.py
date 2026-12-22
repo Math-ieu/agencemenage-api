@@ -208,7 +208,7 @@ def generate_fiche_mission_pdf(commande, hide_intervenantes: bool = False) -> by
     ]
     story.append(_section_table("4. CONSIGNES, PHOTOS & PROCÉDURES", bloc4_lines))
     story.append(Spacer(1, 4 * mm))
-    story.append(p("Document strictement opérationnel — Agence Ménage SARL.", s_small))
+    story.append(p("Document strictement opérationnel — AGENCE MENAGE SARL AU (Siège : 96, bd d'Anfa, Casablanca · contact@agencemenage.ma).", s_small))
 
     doc.build(story)
     buf.seek(0)
