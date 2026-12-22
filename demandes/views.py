@@ -3175,9 +3175,40 @@ class ContactLeadViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=['post'], url_path='withdraw-consent')
     def withdraw_consent(self, request, pk=None):
-        """CNDP-06 : enregistre le retrait de l'accord futures missions avec horodatage et audit."""
+        """
+        CNDP-06 : enregistre le retrait de l'accord futures missions avec horodatage et audit.
+        Si close_application=True et qu'aucun accord futur n'est actif, purge immédiatement le dossier
+        et l'inscrit au registre anti-réapparition (CNDP-14).
+        """
         lead = self.get_object()
         now = timezone.now()
+        close_application = bool(request.data.get('close_application'))
+
+        if close_application:
+            lead.closed_at = lead.closed_at or now
+            lead.statut = ContactLead.ARCHIVE
+            if not lead.consent_future_missions:
+                request._full_data = {'reason': 'rh_closed_without_future_consent'}
+                erasure_res = self.erase_cndp(request, pk=pk)
+                payload = dict(erasure_res.data or {})
+                payload['erased'] = True
+                payload['closed_at'] = now.isoformat()
+                return Response(payload, status=erasure_res.status_code)
+            lead.save(update_fields=['closed_at', 'statut', 'updated_at'])
+            AuditLog.objects.create(
+                user=request.user,
+                action='close_rh_lead',
+                model_name='ContactLead',
+                object_id=lead.pk,
+                extra_data={'closed_at': lead.closed_at.isoformat(), 'consent_future_missions': True},
+            )
+            return Response({
+                'status': 'closed',
+                'closed_at': lead.closed_at.isoformat(),
+                'erased': False,
+                'lead': ContactLeadSerializer(lead, context={'request': request}).data,
+            })
+
         lead.consent_future_missions = False
         lead.consent_withdrawn_at = now
         if lead.statut == ContactLead.ARCHIVE or lead.closed_at is not None:
@@ -3190,7 +3221,12 @@ class ContactLeadViewSet(viewsets.ModelViewSet):
             object_id=lead.pk,
             extra_data={'withdrawn_at': now.isoformat()},
         )
-        return Response({'status': 'withdrawn', 'withdrawn_at': now.isoformat()})
+        return Response({
+            'status': 'withdrawn',
+            'withdrawn_at': now.isoformat(),
+            'erased': False,
+            'lead': ContactLeadSerializer(lead, context={'request': request}).data,
+        })
 
     @action(detail=True, methods=['post'], url_path='erase-cndp')
     def erase_cndp(self, request, pk=None):
