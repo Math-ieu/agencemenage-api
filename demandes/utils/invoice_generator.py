@@ -315,8 +315,8 @@ class InvoiceGenerator:
     def _build_footer(self) -> Paragraph:
         info = AGENCY_INFO
         return self._p(
-            f"<b>{info['name']} SARL</b> – Entreprise de ménage pour entreprises et particuliers<br/>"
-            f"Bureau Casa : {info['bureau_casa']} / Bureau Rabat : {info['bureau_rabat']} – "
+            f"<b>{info['name']}</b> – Entreprise de ménage pour entreprises et particuliers<br/>"
+            f"{info['bureau_casa']} / Bureau Rabat : {info['bureau_rabat']} – "
             f"Email : {info['email']}, téléphone : {info['phone']}<br/>"
             f"RC : {info['rc']} – Patente : {info['patente']} – IF : {info['if_']} – ICE : {info['ice']}",
             self.sFooter
