@@ -80,27 +80,48 @@ def get_enabled_destinations() -> list[str]:
     ]
 
 
+# G09 — Liste positive stricte des 13 codes de services commerciaux autorisés pour generate_lead
+COMMERCIAL_LEAD_SERVICE_CODES = frozenset({
+    "menage_standard",
+    "abonnement",
+    "grand_menage",
+    "fin_chantier_b2c",
+    "airbnb_hote",
+    "airbnb_conciergerie",
+    "post_sinistre_b2c",
+    "menage_bureaux",
+    "gestion_rh",
+    "gestion_360",
+    "fin_chantier_b2b",
+    "post_sinistre_b2b",
+    "contact_commercial",
+})
+
+
 def resolve_destination_action(destination: str, event_type: str, service_code: str | None = None) -> str | None:
     """
     Résout l'action cible figée pour une destination donnée.
-    Retourne None si la combinaison n'est pas mappée (bloquant par défaut — TR-16).
+    Retourne None si la combinaison n'est pas mappée (bloquant par défaut — TR-16 / G09).
     """
     if event_type == "generate_lead":
+        normalized_service = str(service_code or "").strip().lower()
+        # G09 : bloquer tout flux hors liste positive des 13 services commerciaux
+        # (SAV, recrutement, service inconnu ou vide) sur TOUTES les destinations (Google, Meta, OpenAI).
+        if normalized_service not in COMMERCIAL_LEAD_SERVICE_CODES:
+            return None
         if destination == OutboxDelivery.DEST_META:
             return "Lead"
         if destination == OutboxDelivery.DEST_OPENAI:
             return "lead_created"
         if destination == OutboxDelivery.DEST_GOOGLE:
-            if not service_code:
-                return None
             # Mapping Google Ads numérique chargé depuis settings (vide par défaut avant Phase 5)
             google_map = getattr(settings, "GOOGLE_ADS_CONVERSION_ACTION_IDS", None) or {}
-            action_id = str(google_map.get(service_code) or "").strip()
+            action_id = str(google_map.get(normalized_service) or "").strip()
             if action_id:
                 return action_id
             # En environnement test / validate_only, permettre une clé logique explicite pour les services connus
-            if service_code != "gestion_360" and getattr(settings, "TRACKING_CAPI_VALIDATE_ONLY", True):
-                return f"google_lead:{service_code}"
+            if normalized_service != "gestion_360" and getattr(settings, "TRACKING_CAPI_VALIDATE_ONLY", True):
+                return f"google_lead:{normalized_service}"
             return None
 
     # Futures transitions P2 (mapping CRM dédié)
