@@ -7,7 +7,7 @@ Usage :
 from django.conf import settings
 from django.core.management.base import BaseCommand
 
-from demandes.capi_connectors import get_google_data_manager_access_token
+from demandes.capi_connectors import get_google_data_manager_access_token, verify_capi_credentials
 
 EXPECTED_COMMERCIAL_SERVICES = (
     "menage_standard",
@@ -36,6 +36,11 @@ class Command(BaseCommand):
             "--test-google-auth",
             action="store_true",
             help="Tente l'acquisition d'un jeton OAuth2 Google Data Manager via le compte de service (aucune conversion envoyée).",
+        )
+        parser.add_argument(
+            "--test-all-auth",
+            action="store_true",
+            help="Vérifie l'authentification des 3 connecteurs (Google OAuth2, Meta GET pixel, OpenAI validate_only=True) sans aucune conversion réelle.",
         )
 
     def handle(self, *args, **options):
@@ -96,3 +101,11 @@ class Command(BaseCommand):
             f"OpenAI CAPI : pixel={openai_pixel or 'ABSENT'} | secret_key={'SET' if openai_secret_set else 'EMPTY'} | "
             f"allow_obref={getattr(settings, 'OPENAI_ALLOW_OBREF', True)}"
         )
+
+        if options.get("test_all_auth"):
+            res = verify_capi_credentials()
+            for provider in ("google", "meta", "openai"):
+                info = res[provider]
+                status_txt = "OK" if info.get("ok") else "ECHEC"
+                line = f"  [{provider.upper()}] {status_txt} | enabled={info.get('enabled')} | http={info.get('http_status', '-')} | {info.get('detail')}"
+                self.stdout.write(self.style.SUCCESS(line) if info.get("ok") else self.style.ERROR(line))

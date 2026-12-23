@@ -3719,7 +3719,11 @@ class OutboxHealthView(APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
         from .outbox import get_outbox_health_metrics
-        return Response(get_outbox_health_metrics(), status=status.HTTP_200_OK)
+        payload = get_outbox_health_metrics()
+        if str(request.query_params.get('verify_auth', '')).strip().lower() in ('1', 'true', 'yes'):
+            from .capi_connectors import verify_capi_credentials
+            payload['credentials_check'] = verify_capi_credentials()
+        return Response(payload, status=status.HTTP_200_OK)
 
 
 class CrmRoasReportView(APIView):

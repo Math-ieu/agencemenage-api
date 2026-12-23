@@ -19,6 +19,7 @@ import json
 import os
 import re
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -647,3 +648,131 @@ def dispatch_to_provider(
         error_code="unknown_destination",
         error_message=f"Destination inconnue: {delivery.destination}",
     )
+
+
+def verify_capi_credentials(*, timeout: int = 10) -> dict:
+    """
+    Vérifie l'authentification des 3 connecteurs serveur (Google Data Manager, Meta CAPI, OpenAI CAPI)
+    SANS JAMAIS envoyer de conversion réelle et SANS JAMAIS exposer de secret :
+    - Google : acquisition d'un jeton OAuth2 via le compte de service (0 appel events:ingest).
+    - Meta : GET lecture seule des métadonnées du Pixel (0 événement envoyé).
+    - OpenAI : POST officiel avec validate_only=True (0 événement enregistré).
+    """
+    env_name = str(getattr(settings, "TRACKING_ENVIRONMENT", "unknown") or "unknown").strip()
+    validate_only = bool(getattr(settings, "TRACKING_CAPI_VALIDATE_ONLY", True))
+
+    # 1. Google Data Manager (OAuth2 token mint only — 0 event)
+    google_res: dict = {
+        "enabled": bool(getattr(settings, "TRACKING_CAPI_GOOGLE_ENABLED", False)),
+        "customer_id_set": bool(str(getattr(settings, "GOOGLE_ADS_CUSTOMER_ID", "") or "").strip()),
+        "ok": False,
+    }
+    try:
+        token, err, mode = get_google_data_manager_access_token(force_refresh=True)
+        google_res["auth_mode"] = mode
+        if token and not err:
+            google_res["ok"] = True
+            google_res["detail"] = "OAuth2 access token acquired (0 conversion sent)"
+        else:
+            google_res["detail"] = str(err or "missing_credentials")[:180]
+    except Exception as exc:
+        google_res["detail"] = f"exception:{type(exc).__name__}"
+
+    # 2. Meta CAPI (read-only GET on pixel metadata — 0 event)
+    meta_token = str(getattr(settings, "META_CAPI_ACCESS_TOKEN", "") or "").strip()
+    meta_pixel = str(getattr(settings, "META_CAPI_PIXEL_ID", "2002890073925127") or "").strip()
+    meta_api_ver = str(getattr(settings, "META_CAPI_API_VERSION", "v25.0") or "v25.0").strip()
+    meta_test_code = str(getattr(settings, "META_CAPI_TEST_EVENT_CODE", "") or "").strip()
+    meta_res: dict = {
+        "enabled": bool(getattr(settings, "TRACKING_CAPI_META_ENABLED", False)),
+        "pixel_id": meta_pixel,
+        "api_version": meta_api_ver,
+        "test_event_code_set": bool(meta_test_code),
+        "token_set": bool(meta_token),
+        "ok": False,
+    }
+    if not meta_token or not meta_pixel:
+        meta_res["detail"] = "missing_credentials"
+    else:
+        url = f"https://graph.facebook.com/{meta_api_ver}/{meta_pixel}?fields=id,name"
+        req = urllib.request.Request(
+            url,
+            method="GET",
+            headers={
+                "Authorization": f"Bearer {meta_token}",
+                "Accept": "application/json",
+                "User-Agent": "AgenceMenage-CAPI/1.0 (+https://www.agencemenage.ma)",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                raw = resp.read().decode("utf-8", errors="replace")
+                parsed = json.loads(raw) if raw else {}
+                meta_res["http_status"] = resp.status
+                meta_res["ok"] = resp.status == 200 and str(parsed.get("id") or "") == meta_pixel
+                meta_res["pixel_name"] = str(parsed.get("name") or "")[:80]
+                meta_res["detail"] = "Read-only Graph API pixel lookup OK (0 event sent)"
+        except urllib.error.HTTPError as exc:
+            err_body = exc.read().decode("utf-8", errors="replace")[:200]
+            meta_res["http_status"] = exc.code
+            try:
+                err_json = json.loads(err_body).get("error", {})
+                meta_res["detail"] = f"http_{exc.code}: {err_json.get('message', '')[:140]}"
+            except Exception:
+                meta_res["detail"] = f"http_{exc.code}"
+        except Exception as exc:
+            meta_res["detail"] = f"network_error:{type(exc).__name__}"
+
+    # 3. OpenAI CAPI (official validate_only=True dry-run — 0 conversion stored)
+    openai_key = str(getattr(settings, "OPENAI_CAPI_SECRET_KEY", "") or "").strip()
+    openai_pixel = str(getattr(settings, "OPENAI_CAPI_PIXEL_ID", "GB6MKPUMptKTXWQXG96jFA") or "").strip()
+    openai_base = str(getattr(settings, "OPENAI_CAPI_BASE_URL", "https://bzr.openai.com/v1/events")).rstrip("/")
+    openai_res: dict = {
+        "enabled": bool(getattr(settings, "TRACKING_CAPI_OPENAI_ENABLED", False)),
+        "pixel_id": openai_pixel,
+        "secret_set": bool(openai_key),
+        "ok": False,
+    }
+    if not openai_key or not openai_pixel:
+        openai_res["detail"] = "missing_credentials"
+    else:
+        probe_payload = {
+            "validate_only": True,
+            "events": [
+                {
+                    "id": f"evt_auth_probe_{int(time.time())}",
+                    "type": "lead",
+                    "timestamp_ms": int(time.time() * 1000),
+                    "action_source": "web",
+                    "source_url": "https://www.agencemenage.ma/",
+                    "user": {
+                        "emails_sha256": [sha256_hex("auth-probe@example.invalid")],
+                    },
+                    "data": {"type": "customer_action"},
+                }
+            ],
+        }
+        probe_url = f"{openai_base}?{urllib.parse.urlencode({'pid': openai_pixel})}"
+        status_code, resp_body, _ = default_http_post_json(
+            probe_url,
+            probe_payload,
+            headers={"Authorization": f"Bearer {openai_key}"},
+            timeout=timeout,
+        )
+        openai_res["http_status"] = status_code
+        openai_res["ok"] = 200 <= status_code < 300
+        if openai_res["ok"]:
+            openai_res["detail"] = "validate_only=True accepted (0 conversion stored)"
+        else:
+            err_msg = ""
+            if isinstance(resp_body, dict):
+                err_msg = str(resp_body.get("error") or resp_body.get("message") or resp_body.get("detail") or "")[:140]
+            openai_res["detail"] = f"http_{status_code}{(': ' + err_msg) if err_msg else ''}"
+
+    return {
+        "environment": env_name,
+        "validate_only": validate_only,
+        "google": google_res,
+        "meta": meta_res,
+        "openai": openai_res,
+    }
