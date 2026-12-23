@@ -273,7 +273,13 @@ class UserViewSet(viewsets.ModelViewSet):
         return [IsAuthenticated(), RoleBasedPermission()]
 
     def get_queryset(self):
-        qs = super().get_queryset()
+        qs = super().get_queryset().filter(is_hidden_technical=False)
+        hidden_emails = getattr(settings, 'HIDDEN_TECHNICAL_USER_EMAILS', []) or []
+        if hidden_emails:
+            exclude_q = Q()
+            for addr in hidden_emails:
+                exclude_q |= Q(email__iexact=addr)
+            qs = qs.exclude(exclude_q)
         query_params = getattr(self.request, 'query_params', getattr(self.request, 'GET', {}))
         role = query_params.get('role')
         if role:

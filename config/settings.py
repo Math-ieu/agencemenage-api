@@ -282,6 +282,12 @@ NOTIFICATION_QA_WHATSAPP_WHITELIST = [
 # Exposition /admin/ configurable (C04-b) : activée par défaut, désactivable via DJANGO_ADMIN_ENABLED=False
 DJANGO_ADMIN_ENABLED = config('DJANGO_ADMIN_ENABLED', default=True, cast=bool)
 DJANGO_ADMIN_PATH = config('DJANGO_ADMIN_PATH', default='admin/').strip('/') + '/'
+# Comptes techniques masqués des filtres/listes CRM (CRM-A12 : connexion conservée, nom masqué partout)
+HIDDEN_TECHNICAL_USER_EMAILS = [
+    addr.strip().lower()
+    for addr in config('HIDDEN_TECHNICAL_USER_EMAILS', default='').split(',')
+    if addr.strip()
+]
 
 AUTHENTICATION_BACKENDS = [
     'accounts.backends.EmailOrUsernameModelBackend',

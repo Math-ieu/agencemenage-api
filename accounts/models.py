@@ -61,6 +61,10 @@ class User(AbstractBaseUser, PermissionsMixin):
     )
     is_active = models.BooleanField(default=True)
     is_staff = models.BooleanField(default=False)
+    is_hidden_technical = models.BooleanField(
+        default=False,
+        verbose_name="Compte technique masqué (invisible dans les filtres/listes CRM)",
+    )
     phone = models.CharField(max_length=50, blank=True, default='')
     city = models.CharField(max_length=100, blank=True, default='Casablanca')
     created_at = models.DateTimeField(auto_now_add=True)
@@ -76,11 +80,23 @@ class User(AbstractBaseUser, PermissionsMixin):
         verbose_name_plural = 'Utilisateurs'
         ordering = ['first_name', 'last_name']
 
+    @property
+    def is_technical_hidden(self) -> bool:
+        if self.is_hidden_technical:
+            return True
+        from django.conf import settings
+        hidden_emails = getattr(settings, 'HIDDEN_TECHNICAL_USER_EMAILS', []) or []
+        return bool(self.email and self.email.strip().lower() in hidden_emails)
+
     def __str__(self):
+        if self.is_technical_hidden:
+            return "Support Technique"
         return f"{self.first_name} {self.last_name} ({self.email})"
 
     @property
     def full_name(self):
+        if self.is_technical_hidden:
+            return "Support Technique"
         return f"{self.first_name} {self.last_name}".strip()
 
     def save(self, *args, **kwargs):

@@ -34,6 +34,15 @@ class UserSerializer(serializers.ModelSerializer):
     def get_client_name(self, obj):
         return obj.client.display_name if obj.client else None
 
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if getattr(instance, 'is_technical_hidden', False):
+            data['first_name'] = 'Support'
+            data['last_name'] = 'Technique'
+            data['full_name'] = 'Support Technique'
+            data['username'] = 'support_tech'
+        return data
+
     def validate_role(self, value):
         request = self.context.get('request')
         if request and getattr(request, 'user', None) and request.user.is_authenticated:
@@ -57,6 +66,15 @@ class UserCreateSerializer(serializers.ModelSerializer):
 
     def get_client_name(self, obj):
         return obj.client.display_name if obj.client else None
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if getattr(instance, 'is_technical_hidden', False):
+            data['first_name'] = 'Support'
+            data['last_name'] = 'Technique'
+            data['full_name'] = 'Support Technique'
+            data['username'] = 'support_tech'
+        return data
 
     def validate_password(self, value):
         return _validate_strong_password(value)

@@ -82,6 +82,8 @@ def _mask_commande_data(data, role):
 def _format_user_name(user):
     if not user:
         return ""
+    if getattr(user, 'is_technical_hidden', False):
+        return "Support Technique"
     full = f"{user.first_name} {user.last_name}".strip()
     return full or user.username or str(user.id)
 

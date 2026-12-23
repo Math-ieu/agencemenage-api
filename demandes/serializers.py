@@ -233,7 +233,9 @@ class DemandeSerializer(serializers.ModelSerializer):
         user = request.user if request else None
         user_name = 'Système'
         if user:
-            if user.first_name:
+            if getattr(user, 'is_technical_hidden', False):
+                user_name = 'Support Technique'
+            elif user.first_name:
                 user_name = user.first_name
             elif hasattr(user, 'full_name') and user.full_name:
                 user_name = user.full_name.split(' ')[0]
