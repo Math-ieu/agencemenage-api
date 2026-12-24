@@ -74,13 +74,9 @@ FORMULAIRE_FIELD_LABELS = {
     "mode": "Formule",
     "city": "Ville",
     "ville": "Ville",
-    "zone_id": "Référence zone",
-    "zone_label": "Zone / Quartier sélectionné",
-    "custom_zone": "Quartier saisi manuellement",
+    "zone_label": "Quartier / Zone",
+    "custom_zone": "Quartier précisé",
     "quartier": "Quartier",
-    "zone_fee_ht": "Frais de déplacement HT",
-    "price_excludes_travel": "Zone hors barème fixe (déplacement à vérifier)",
-    "zone_requires_review": "Zone à vérifier manuellement",
     "property_type": "Type de bien / logement",
     "building_type": "Type de bâtiment",
     "site_type": "Type de sites",
@@ -96,8 +92,7 @@ FORMULAIRE_FIELD_LABELS = {
     "special_works": "Prestations complémentaires",
     "extras": "Options / Prestations complémentaires",
     "sinistre_kind": "Nature du sinistre",
-    "safety_label": "Statut de sécurisation des lieux",
-    "safety_status": "Code sécurisation",
+    "safety_label": "Sécurisation des lieux",
     "description": "Description détaillée",
     "access_details": "Contraintes d'accès",
     "access_constraints": "Contraintes d'accès",
@@ -124,12 +119,7 @@ FORMULAIRE_FIELD_LABELS = {
     "grand_months": "Fréquence du Grand Ménage associé",
     "promo_code": "Code promo saisi",
     "landmark": "Point de repère / indications",
-    "accepted_scope": "Périmètre & conditions acceptés",
-    "tax_mode": "Régime fiscal affiché",
     "ice": "ICE",
-    "estimated_total_ht": "Estimation client HT",
-    "estimated_tva_20": "TVA 20 % estimée",
-    "estimated_total_ttc": "Estimation client TTC",
     "suggest_rh_360": "Volume >= 40h/sem (éligible Gestion RH / 360°)",
     "notes": "Remarques / précisions client",
 }
@@ -141,11 +131,36 @@ IGNORED_CATCHALL_KEYS = {
     "workflow_history",
     "date_overrides",
     "server_pricing_v6",
+    "quote_v6",
     "pricing_engine",
     "service_code",
     "audience_selected",
     "source_url",
     "attachments_count",
+    "zone_id",
+    "zone_fee_ht",
+    "price_excludes_travel",
+    "zone_requires_review",
+    "safety_status",
+    "accepted_scope",
+    "tax_mode",
+    "estimated_total_ht",
+    "estimated_tva_20",
+    "estimated_total_ttc",
+    "marketing_attribution",
+    "client_request_id",
+    "idempotency_key",
+    "event_id",
+    "request_id",
+    "storage_backend",
+    "storage_path",
+    "consent_application",
+    "consent_future_missions",
+    "consent_reference",
+    "consent_version",
+    "consent_captured_at",
+    "consent_language",
+    "consent_policy_version",
 }
 
 
@@ -304,30 +319,15 @@ def _render_attribution_section(attr: dict | None, fallback_page: str = "") -> s
     if not isinstance(attr, dict):
         attr = {}
     rows: list[tuple[str, str, bool]] = []
-    if fallback_page:
-        rows.append(("Page source", fallback_page, False))
     source_lbl = attr.get("source_label")
     if source_lbl:
-        rows.append(("Canal d'acquisition", str(source_lbl), False))
-    for key, label in (
-        ("utm_source", "UTM Source"),
-        ("utm_medium", "UTM Medium"),
-        ("utm_campaign", "Campagne (UTM Campaign)"),
-        ("utm_content", "Contenu (UTM Content)"),
-        ("utm_term", "Terme (UTM Term)"),
-        ("landing_url", "URL d'arrivée"),
-        ("referrer", "Référent"),
-    ):
-        if attr.get(key):
-            rows.append((label, str(attr[key]), False))
-
-    ad_ids = [name.upper() for name in ("gclid", "gbraid", "wbraid", "fbclid") if attr.get(name)]
-    if ad_ids:
-        rows.append(("Identifiants publicitaires", ", ".join(ad_ids), False))
+        rows.append(("Provenance", str(source_lbl), False))
+    if attr.get("utm_campaign"):
+        rows.append(("Campagne", str(attr["utm_campaign"]), False))
 
     if not rows:
         return ""
-    return _render_kv_section("Provenance & Suivi Marketing", rows, accent="#64748b")
+    return _render_kv_section("Provenance", rows, accent="#64748b")
 
 
 def _prepare_attachment_bundle(attachments_qs) -> tuple[list[dict], list[dict]]:
@@ -336,9 +336,9 @@ def _prepare_attachment_bundle(attachments_qs) -> tuple[list[dict], list[dict]]:
     - la liste `resend_attachments` encodée en Base64 (plafonnée à 20 Mo bruts)
       SAUF pour les CV de recrutement (`form_type == 'recrutement'`), qui ne sont jamais transmis
       en pièce jointe e-mail et restent consultables uniquement dans le CRM sécurisé.
-    - la liste `meta_rows` pour affichage détaillé dans le mail HTML
+    - la liste `meta_rows` pour affichage sobre et métier dans le mail HTML (sans détail technique)
     """
-    from config.storage_backends import STORAGE_BACKEND_VERCEL_BLOB_FR, get_private_attachment_storage
+    from config.storage_backends import get_private_attachment_storage
 
     resend_attachments: list[dict] = []
     meta_rows: list[dict] = []
@@ -348,15 +348,11 @@ def _prepare_attachment_bundle(attachments_qs) -> tuple[list[dict], list[dict]]:
         safe_name = os.path.basename(att.original_name or "piece-jointe").replace("\r", "").replace("\n", "")
         # Lien authentifié via le back-office CRM (même origine + session/cookie JWT + RBAC)
         download_url = f"{settings.FRONTEND_URL.rstrip('/')}/attachments/{att.id}"
+        is_cv = (att.form_type or "").strip().lower() == "recrutement"
         attached = False
-        status_note = "Consultable dans le back-office"
+        status_note = ""
 
-        if (att.form_type or "").strip().lower() == "recrutement":
-            if getattr(att, "storage_backend", "default") == STORAGE_BACKEND_VERCEL_BLOB_FR:
-                status_note = "CV stocké en privé (Paris / France) — consultation sécurisée uniquement dans le CRM"
-            else:
-                status_note = "CV non transmis par e-mail — consultation sécurisée uniquement dans le CRM"
-        else:
+        if not is_cv:
             try:
                 att_storage = get_private_attachment_storage(getattr(att, "storage_backend", "default"))
                 if att_storage.exists(att.storage_path):
@@ -369,20 +365,14 @@ def _prepare_attachment_bundle(attachments_qs) -> tuple[list[dict], list[dict]]:
                         })
                         cumulative_bytes += len(raw_bytes)
                         attached = True
-                        status_note = "Joint directement à cet e-mail"
-                    else:
-                        status_note = "Trop volumineux pour envoi mail (> 20 Mo cumulés) — à télécharger en back-office"
-                else:
-                    status_note = "Fichier introuvable sur le stockage"
+                        status_note = "Joint à cet e-mail"
             except Exception as exc:
                 logger.warning("Lecture pièce jointe %s impossible pour Resend : %s", att.id, exc)
-                status_note = "Lecture impossible lors de l'envoi mail — à télécharger en back-office"
 
         meta_rows.append({
             "name": safe_name,
-            "mime": att.mime_type,
             "size_human": _format_size(att.size_bytes),
-            "scan_status": att.scan_status,
+            "is_cv": is_cv,
             "attached": attached,
             "status_note": status_note,
             "download_url": download_url,
@@ -396,14 +386,22 @@ def _render_attachments_section(meta_rows: list[dict]) -> str:
         return ""
     rows: list[tuple[str, str, bool]] = []
     for idx, item in enumerate(meta_rows, start=1):
-        val_html = (
-            f"<strong>{_esc(item['name'])}</strong> ({_esc(item['size_human'])} · {_esc(item['mime'])})<br>"
+        note_html = (
             f"<span style='color:#0f766e;font-size:12px;'>{_esc(item['status_note'])}</span><br>"
-            f'<a href="{_esc(item["download_url"])}" style="font-size:12px;color:#0369a1;">'
-            f"Téléchargement sécurisé (session back-office requise) →</a>"
+            if item.get("status_note")
+            else ""
         )
-        rows.append((f"Pièce jointe #{idx}", val_html, True))
-    return _render_kv_section(f"Pièces jointes ({len(meta_rows)})", rows, accent="#0284c7")
+        link_label = "Consulter le CV dans le back-office →" if item.get("is_cv") else "Consulter dans le back-office →"
+        val_html = (
+            f"<strong>{_esc(item['name'])}</strong> ({_esc(item['size_human'])})<br>"
+            f"{note_html}"
+            f'<a href="{_esc(item["download_url"])}" style="font-size:13px;color:#0369a1;font-weight:600;text-decoration:none;">'
+            f"{link_label}</a>"
+        )
+        label = "CV" if item.get("is_cv") and len(meta_rows) == 1 else f"Pièce jointe #{idx}"
+        rows.append((label, val_html, True))
+    section_title = "CV du candidat" if len(meta_rows) == 1 and meta_rows[0].get("is_cv") else f"Pièces jointes ({len(meta_rows)})"
+    return _render_kv_section(section_title, rows, accent="#0284c7")
 
 
 def _normalize_tax_mode(raw, is_b2b: bool = False) -> str:
@@ -504,7 +502,7 @@ def _render_server_pricing_section(demande, quote: dict, fd: dict) -> str:
             ttc_dec = (ht_dec + tva_dec).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
             suffix_travel = " (hors déplacement)" if quote.get("price_excludes_travel") else ""
             rows.append((
-                "Total calculé (serveur)",
+                "Total estimé",
                 (
                     f'<strong style="font-size:15px;color:#007e6d;">{_esc(_format_money(ht_dec, "DH HT"))}{_esc(suffix_travel)}</strong><br>'
                     f'<span style="color:#475569;font-size:12px;">TVA 20 % : {_esc(_format_money(tva_dec, "DH"))} · '
@@ -515,7 +513,7 @@ def _render_server_pricing_section(demande, quote: dict, fd: dict) -> str:
         else:
             suffix_travel = " (hors déplacement)" if quote.get("price_excludes_travel") else ""
             rows.append((
-                "Total calculé (serveur)",
+                "Total estimé",
                 f'<strong style="font-size:15px;color:#007e6d;">{_esc(_format_money(total_val, "DH TTC"))}{_esc(suffix_travel)}</strong>',
                 True,
             ))
@@ -527,7 +525,7 @@ def _render_server_pricing_section(demande, quote: dict, fd: dict) -> str:
             True,
         ))
 
-    return _render_kv_section("Décomposition Tarifaire Serveur (V6 RC3)", rows, accent="#d97706")
+    return _render_kv_section("Détail du tarif", rows, accent="#d97706")
 
 
 def build_demande_agency_email_job(demande_id: int) -> dict | None:
@@ -587,15 +585,13 @@ def build_demande_agency_email_job(demande_id: int) -> dict | None:
         ("Ville(s)", city_display, False),
         ("Quartier / Zone", client.neighborhood if client else "", False),
         ("Adresse / Repère", client.address if client else "", False),
-        ("Statut identification CRM", demande.get_identification_statut_display() if hasattr(demande, "get_identification_statut_display") else demande.identification_statut, False),
     ]
 
     schedule_rows: list[tuple[str, str, bool]] = [
         ("Date souhaitée", _format_date_fr(demande.date_intervention) if demande.date_intervention else "Non précisée", False),
-        ("Libellé fréquence", demande.frequency_label or "", False),
+        ("Fréquence", demande.frequency_label or "", False),
         ("Préférence horaire", demande.preference_horaire or "", False),
         ("Heure précise", demande.heure_intervention or "", False),
-        ("Origine formulaire", demande.source or "", False),
     ]
 
     # Détails du formulaire (toutes les clés connues + filet Catch-All pour 0 champ manquant)
@@ -655,7 +651,7 @@ def build_contact_lead_agency_email_job(lead_id: int) -> dict | None:
     is_recruitment = lead.segment == ContactLead.CANDIDAT or lead.channel == ContactLead.CHANNEL_RECRUITMENT
     is_sav = lead.segment == ContactLead.SAV or lead.channel == ContactLead.CHANNEL_SAV
 
-    type_tag = "CANDIDATURE" if is_recruitment else ("SAV" if is_sav else "LEAD / CONTACT")
+    type_tag = "CANDIDATURE" if is_recruitment else ("SAV" if is_sav else "CONTACT")
     service_part = lead.service or channel_label
     city_part = lead.city or "Ville non précisée"
     subject = f"[{type_tag} #{lead.pk}] {service_part} ({segment_label}) — {lead.entity_name} — {city_part}"
@@ -667,7 +663,7 @@ def build_contact_lead_agency_email_job(lead_id: int) -> dict | None:
         f'{_esc(segment_label)} · {_esc(channel_label)}'
         f'</div>'
         f'<div style="font-size:20px;font-weight:800;color:#0f172a;margin:4px 0;">{_esc(service_part)}</div>'
-        f'<div style="font-size:12px;color:#64748b;">Référence Lead : #{lead.pk} · Reçue le {_esc(_format_datetime_casablanca(lead.created_at))}</div>'
+        f'<div style="font-size:12px;color:#64748b;">Référence : #{lead.pk} · Reçue le {_esc(_format_datetime_casablanca(lead.created_at))}</div>'
         f'</div>'
     )
 
@@ -681,7 +677,6 @@ def build_contact_lead_agency_email_job(lead_id: int) -> dict | None:
         ("Secteur d'activité", getattr(lead, "secteur_activite", "") or "", False),
         ("Mode de contact préféré", getattr(lead, "mode_contact_prefere", "") or "", False),
         ("Référence de réservation (SAV)", lead.booking_reference or "", False),
-        ("Page source", lead.source_page or "", False),
     ]
 
     notes_rows: list[tuple[str, str, bool]] = []
@@ -692,12 +687,17 @@ def build_contact_lead_agency_email_job(lead_id: int) -> dict | None:
     backoffice_path = "/leads?channel=recruitment_form" if is_recruitment else ("/leads?channel=sav_form" if is_sav else "/leads")
     backoffice_url = f"{settings.FRONTEND_URL}{backoffice_path}"
 
+    attribution_html = (
+        ""
+        if (is_recruitment or is_sav)
+        else _render_attribution_section(lead.marketing_attribution)
+    )
     body_html = (
         summary_banner
         + _render_kv_section("Coordonnées & Qualification", info_rows, accent=accent)
         + _render_kv_section("Contenu détaillé du formulaire", notes_rows, accent="#1e293b")
         + _render_attachments_section(att_meta)
-        + _render_attribution_section(lead.marketing_attribution, fallback_page=lead.source_page or "")
+        + attribution_html
         + f'<div style="text-align:center;margin-top:24px;"><a class="btn" href="{_esc(backoffice_url)}">Traiter dans le back-office →</a></div>'
     )
 
