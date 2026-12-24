@@ -162,7 +162,8 @@ class CVRoutingAndEmailPolicyTests(TestCase):
             job = build_contact_lead_agency_email_job(lead.pk)
             self.assertEqual(job["attachments"], [])
             self.assertIn("Paris / France", job["html_content"])
-            self.assertIn(f"/api/attachments/{att.id}/download/", job["html_content"])
+            self.assertIn(f"/attachments/{att.id}", job["html_content"])
+            self.assertNotIn(f"/api/attachments/{att.id}/download/", job["html_content"])
 
             # 5. Purge expirée supprime bien le blob sur private_cv
             PrivateAttachment.objects.filter(pk=att.pk).update(

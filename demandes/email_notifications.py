@@ -346,7 +346,8 @@ def _prepare_attachment_bundle(attachments_qs) -> tuple[list[dict], list[dict]]:
 
     for att in attachments_qs:
         safe_name = os.path.basename(att.original_name or "piece-jointe").replace("\r", "").replace("\n", "")
-        download_url = f"{settings.API_BASE_URL}/api/attachments/{att.id}/download/"
+        # Lien authentifié via le back-office CRM (même origine + session/cookie JWT + RBAC)
+        download_url = f"{settings.FRONTEND_URL.rstrip('/')}/attachments/{att.id}"
         attached = False
         status_note = "Consultable dans le back-office"
 
