@@ -3235,7 +3235,7 @@ class ContactLeadViewSet(viewsets.ModelViewSet):
         avec inscription dans DataErasureRegistry (0 PII) pour empêcher toute réapparition après restauration.
         """
         import hashlib
-        from django.core.files.storage import default_storage
+        from config.storage_backends import get_private_attachment_storage
         from .models import DataErasureRegistry
 
         lead = self.get_object()
@@ -3247,8 +3247,9 @@ class ContactLeadViewSet(viewsets.ModelViewSet):
         deleted_files = 0
         for att in lead.private_attachments.all():
             try:
-                if att.storage_path and default_storage.exists(att.storage_path):
-                    default_storage.delete(att.storage_path)
+                att_storage = get_private_attachment_storage(att.storage_backend)
+                if att.storage_path and att_storage.exists(att.storage_path):
+                    att_storage.delete(att.storage_path)
             except Exception:
                 pass
             DataErasureRegistry.objects.update_or_create(
@@ -3579,7 +3580,7 @@ class PublicAttachmentUploadView(APIView):
     throttle_scope = 'public_write'
 
     def post(self, request, *args, **kwargs):
-        from django.core.files.storage import default_storage
+        from config.storage_backends import resolve_upload_storage_for_form_type
         from .models import PrivateAttachment
         from .upload_security import (
             AttachmentSecurityError,
@@ -3614,11 +3615,15 @@ class PublicAttachmentUploadView(APIView):
             except AttachmentSecurityError as exc:
                 return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
+        backend_key, target_storage = resolve_upload_storage_for_form_type(profile.code)
         created = []
         for item in validated_items:
-            saved_path = default_storage.save(item['storage_path'], ContentFile(item['content']))
+            file_obj = ContentFile(item['content'])
+            file_obj.content_type = item['real_mime']
+            saved_path = target_storage.save(item['storage_path'], file_obj)
             att = PrivateAttachment.objects.create(
                 form_type=profile.code,
+                storage_backend=backend_key,
                 storage_path=saved_path,
                 original_name=item['original_name'],
                 mime_type=item['real_mime'],
@@ -3647,7 +3652,7 @@ class PrivateAttachmentDownloadView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request, attachment_id, *args, **kwargs):
-        from django.core.files.storage import default_storage
+        from config.storage_backends import get_private_attachment_storage
         from accounts.permissions import AIRBNB_ONLY_ROLES
         from .models import PrivateAttachment
 
@@ -3694,10 +3699,11 @@ class PrivateAttachmentDownloadView(APIView):
                 status=status.HTTP_410_GONE,
             )
 
-        if not default_storage.exists(att.storage_path):
+        att_storage = get_private_attachment_storage(att.storage_backend)
+        if not att_storage.exists(att.storage_path):
             raise Http404("Fichier introuvable sur le stockage.")
 
-        file_obj = default_storage.open(att.storage_path, 'rb')
+        file_obj = att_storage.open(att.storage_path, 'rb')
         safe_name = os.path.basename(att.original_name).replace('"', '_').replace('\r', '').replace('\n', '')
         response = FileResponse(file_obj, content_type=att.mime_type or 'application/octet-stream')
         response['X-Content-Type-Options'] = 'nosniff'

@@ -7,12 +7,12 @@ from __future__ import annotations
 import hashlib
 from datetime import timedelta
 
-from django.core.files.storage import default_storage
 from django.core.management.base import BaseCommand
 from django.db.models import Q
 from django.utils import timezone
 
 from airbnb.models import Bien
+from config.storage_backends import get_private_attachment_storage
 from demandes.models import BusinessEvent, ContactLead, DataErasureRegistry, PrivateAttachment
 
 
@@ -68,8 +68,9 @@ class Command(BaseCommand):
         for att in expired_atts.iterator():
             is_cv = att.form_type == "recrutement"
             try:
-                if att.storage_path and default_storage.exists(att.storage_path):
-                    default_storage.delete(att.storage_path)
+                att_storage = get_private_attachment_storage(att.storage_backend)
+                if att.storage_path and att_storage.exists(att.storage_path):
+                    att_storage.delete(att.storage_path)
             except Exception as exc:
                 self.stderr.write(f"Impossible de supprimer le fichier {att.id}: {exc}")
             DataErasureRegistry.objects.update_or_create(
@@ -101,8 +102,9 @@ class Command(BaseCommand):
             # Supprimer d'abord les éventuelles PJ liées (hors gel litige)
             for att in lead.private_attachments.filter(litigation_hold=False):
                 try:
-                    if att.storage_path and default_storage.exists(att.storage_path):
-                        default_storage.delete(att.storage_path)
+                    att_storage = get_private_attachment_storage(att.storage_backend)
+                    if att.storage_path and att_storage.exists(att.storage_path):
+                        att_storage.delete(att.storage_path)
                 except Exception:
                     pass
                 DataErasureRegistry.objects.update_or_create(

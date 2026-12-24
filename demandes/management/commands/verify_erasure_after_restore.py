@@ -5,9 +5,9 @@ et supprime (sauf `--dry-run`) toute résurgence détectée.
 """
 from __future__ import annotations
 
-from django.core.files.storage import default_storage
 from django.core.management.base import BaseCommand
 
+from config.storage_backends import get_private_attachment_storage
 from demandes.models import ContactLead, DataErasureRegistry, PrivateAttachment
 
 
@@ -39,8 +39,9 @@ class Command(BaseCommand):
                     if not dry_run:
                         for att in qs:
                             try:
-                                if att.storage_path and default_storage.exists(att.storage_path):
-                                    default_storage.delete(att.storage_path)
+                                att_storage = get_private_attachment_storage(att.storage_backend)
+                                if att.storage_path and att_storage.exists(att.storage_path):
+                                    att_storage.delete(att.storage_path)
                             except Exception:
                                 pass
                             att.delete()

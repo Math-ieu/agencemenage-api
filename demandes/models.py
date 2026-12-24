@@ -1058,6 +1058,12 @@ class PrivateAttachment(models.Model):
     """
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     form_type = models.CharField(max_length=40, db_index=True)
+    storage_backend = models.CharField(
+        max_length=40,
+        default='default',
+        db_index=True,
+        help_text="Backend de stockage effectif ('default' ou 'vercel_blob_cdg1').",
+    )
     storage_path = models.CharField(max_length=500, unique=True)
     original_name = models.CharField(max_length=200)
     mime_type = models.CharField(max_length=120)

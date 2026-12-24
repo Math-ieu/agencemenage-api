@@ -334,8 +334,12 @@ def _prepare_attachment_bundle(attachments_qs) -> tuple[list[dict], list[dict]]:
     """
     Lit les pièces jointes privées depuis le stockage et prépare :
     - la liste `resend_attachments` encodée en Base64 (plafonnée à 20 Mo bruts)
+      SAUF pour les CV de recrutement (`form_type == 'recrutement'`), qui ne sont jamais transmis
+      en pièce jointe e-mail et restent consultables uniquement dans le CRM sécurisé.
     - la liste `meta_rows` pour affichage détaillé dans le mail HTML
     """
+    from config.storage_backends import STORAGE_BACKEND_VERCEL_BLOB_FR, get_private_attachment_storage
+
     resend_attachments: list[dict] = []
     meta_rows: list[dict] = []
     cumulative_bytes = 0
@@ -346,25 +350,32 @@ def _prepare_attachment_bundle(attachments_qs) -> tuple[list[dict], list[dict]]:
         attached = False
         status_note = "Consultable dans le back-office"
 
-        try:
-            if default_storage.exists(att.storage_path):
-                with default_storage.open(att.storage_path, "rb") as fh:
-                    raw_bytes = fh.read()
-                if cumulative_bytes + len(raw_bytes) <= MAX_RESEND_ATTACHMENTS_RAW_BYTES:
-                    resend_attachments.append({
-                        "filename": safe_name,
-                        "content": base64.b64encode(raw_bytes).decode("ascii"),
-                    })
-                    cumulative_bytes += len(raw_bytes)
-                    attached = True
-                    status_note = "Joint directement à cet e-mail"
-                else:
-                    status_note = "Trop volumineux pour envoi mail (> 20 Mo cumulés) — à télécharger en back-office"
+        if (att.form_type or "").strip().lower() == "recrutement":
+            if getattr(att, "storage_backend", "default") == STORAGE_BACKEND_VERCEL_BLOB_FR:
+                status_note = "CV stocké en privé (Paris / France) — consultation sécurisée uniquement dans le CRM"
             else:
-                status_note = "Fichier introuvable sur le stockage"
-        except Exception as exc:
-            logger.warning("Lecture pièce jointe %s impossible pour Resend : %s", att.id, exc)
-            status_note = "Lecture impossible lors de l'envoi mail — à télécharger en back-office"
+                status_note = "CV non transmis par e-mail — consultation sécurisée uniquement dans le CRM"
+        else:
+            try:
+                att_storage = get_private_attachment_storage(getattr(att, "storage_backend", "default"))
+                if att_storage.exists(att.storage_path):
+                    with att_storage.open(att.storage_path, "rb") as fh:
+                        raw_bytes = fh.read()
+                    if cumulative_bytes + len(raw_bytes) <= MAX_RESEND_ATTACHMENTS_RAW_BYTES:
+                        resend_attachments.append({
+                            "filename": safe_name,
+                            "content": base64.b64encode(raw_bytes).decode("ascii"),
+                        })
+                        cumulative_bytes += len(raw_bytes)
+                        attached = True
+                        status_note = "Joint directement à cet e-mail"
+                    else:
+                        status_note = "Trop volumineux pour envoi mail (> 20 Mo cumulés) — à télécharger en back-office"
+                else:
+                    status_note = "Fichier introuvable sur le stockage"
+            except Exception as exc:
+                logger.warning("Lecture pièce jointe %s impossible pour Resend : %s", att.id, exc)
+                status_note = "Lecture impossible lors de l'envoi mail — à télécharger en back-office"
 
         meta_rows.append({
             "name": safe_name,

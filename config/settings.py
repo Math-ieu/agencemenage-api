@@ -132,6 +132,12 @@ AWS_DEFAULT_ACL = None
 AWS_QUERYSTRING_AUTH = False
 AWS_S3_VERIFY = True
 
+# ─── Stockage privé dédié CV en France (Vercel Blob cdg1 / Paris) ──────────
+CV_BLOB_READ_WRITE_TOKEN = config(
+    'CV_BLOB_READ_WRITE_TOKEN',
+    default=config('BLOB_READ_WRITE_TOKEN', default=''),
+).strip()
+
 if AWS_STORAGE_BUCKET_NAME:
     STORAGES = {
         "default": {
@@ -157,6 +163,16 @@ else:
     }
     MEDIA_ROOT = BASE_DIR / 'media'
     MEDIA_URL = '/media/'
+
+if CV_BLOB_READ_WRITE_TOKEN:
+    STORAGES["private_cv"] = {
+        "BACKEND": "config.storage_backends.VercelPrivateBlobStorage",
+        "OPTIONS": {
+            "token": CV_BLOB_READ_WRITE_TOKEN,
+        },
+    }
+else:
+    STORAGES["private_cv"] = STORAGES["default"]
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
