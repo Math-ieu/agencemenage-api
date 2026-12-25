@@ -271,6 +271,151 @@ def _month_dates_for_offset(ref_today: date, start_date: date, weekdays: list[in
     return label, dates
 
 
+def _has_skipped_occurrences_in_month(start_date: date, weekdays: list[int], year: int, month: int) -> bool:
+    """Retourne True si `start_date` tombe dans (year, month) après au moins un jour récurrent du mois."""
+    if not weekdays or start_date.year != year or start_date.month != month or start_date.day <= 1:
+        return False
+    for day_num in range(1, start_date.day):
+        if python_weekday_to_js(date(year, month, day_num)) in weekdays:
+            return True
+    return False
+
+
+def _compute_subscription_prorata_meta(
+    start_date: date,
+    weekdays: list[int],
+    months_out: list[dict],
+    primary_month: dict,
+    fallback_full_month_total: float | None = None,
+    fallback_full_month_count: int | None = None,
+) -> dict:
+    """Détermine explicitement si le 1er mois actif est un prorata et quel est le montant mensuel récurrent."""
+    primary_dates = primary_month.get("dates") or []
+    is_prorata = False
+    if primary_dates:
+        try:
+            first_d = date.fromisoformat(str(primary_dates[0])[:10])
+            is_prorata = _has_skipped_occurrences_in_month(start_date, weekdays, first_d.year, first_d.month)
+        except ValueError:
+            is_prorata = False
+
+    recurring_total = None
+    recurring_name = None
+    recurring_count = None
+
+    if primary_month.get("offset") == 0 and len(months_out) > 1:
+        next_m = months_out[1]
+        if (next_m.get("count") or 0) > 0 and next_m.get("total") is not None:
+            recurring_total = next_m["total"]
+            recurring_name = next_m.get("name")
+            recurring_count = int(next_m["count"])
+
+    if recurring_total is None and fallback_full_month_total is not None:
+        recurring_total = fallback_full_month_total
+        recurring_name = primary_month.get("name")
+        recurring_count = fallback_full_month_count
+
+    return {
+        "is_start_month_prorata": bool(is_prorata),
+        "start_month_name": primary_month.get("name") or "",
+        "start_month_count": int(primary_month.get("count") or 0),
+        "recurring_monthly_total": recurring_total,
+        "recurring_month_name": recurring_name,
+        "recurring_month_count": recurring_count,
+    }
+
+
+def extract_subscription_prorata_info(
+    quote: dict | None,
+    fd: dict | None = None,
+    fallback_date=None,
+) -> dict | None:
+    """
+    Extrait les informations prorata vs mensuel récurrent depuis un `server_pricing_v6`
+    (nouveau format avec champs explicites OU format historique contenant `months`).
+    """
+    if not isinstance(quote, dict) or quote.get("mode") != "subscription":
+        return None
+
+    months = quote.get("months") if isinstance(quote.get("months"), list) else []
+    primary_offset = quote.get("primary_month_offset")
+    primary_month = None
+    for m in months:
+        if isinstance(m, dict) and m.get("offset") == primary_offset:
+            primary_month = m
+            break
+    if primary_month is None:
+        primary_month = next((m for m in months if isinstance(m, dict) and (m.get("count") or 0) > 0), None)
+    if primary_month is None and not quote.get("start_month_name"):
+        return None
+
+    start_name = quote.get("start_month_name") or (primary_month.get("name") if primary_month else "") or ""
+    start_count = int(
+        quote.get("start_month_count")
+        if quote.get("start_month_count") is not None
+        else ((primary_month.get("count") if primary_month else 0) or 0)
+    )
+    start_total = quote.get("total") if quote.get("total") is not None else (primary_month.get("total") if primary_month else None)
+
+    recurring_total = quote.get("recurring_monthly_total")
+    recurring_name = quote.get("recurring_month_name")
+    recurring_count = quote.get("recurring_month_count")
+
+    if recurring_total is None and primary_month is not None and primary_month.get("offset") == 0 and len(months) > 1:
+        next_m = months[1]
+        if isinstance(next_m, dict) and (next_m.get("count") or 0) > 0 and next_m.get("total") is not None:
+            recurring_total = next_m.get("total")
+            recurring_name = next_m.get("name")
+            recurring_count = int(next_m["count"])
+
+    if "is_start_month_prorata" in quote:
+        is_prorata = bool(quote.get("is_start_month_prorata"))
+    else:
+        is_prorata = False
+        raw_start = quote.get("date") or (fd.get("start_date") if isinstance(fd, dict) else None) or fallback_date
+        parsed_start = None
+        if isinstance(raw_start, date):
+            parsed_start = raw_start
+        elif raw_start:
+            try:
+                parsed_start = date.fromisoformat(str(raw_start).strip()[:10])
+            except ValueError:
+                parsed_start = None
+
+        raw_weekdays = quote.get("weekdays") or (fd.get("weekdays") if isinstance(fd, dict) else None) or []
+        weekdays: list[int] = []
+        for w in raw_weekdays:
+            try:
+                weekdays.append(int(w))
+            except (TypeError, ValueError):
+                pass
+
+        if parsed_start and weekdays and primary_month and (primary_month.get("dates") or []):
+            try:
+                first_d = date.fromisoformat(str(primary_month["dates"][0])[:10])
+                is_prorata = _has_skipped_occurrences_in_month(parsed_start, weekdays, first_d.year, first_d.month)
+            except ValueError:
+                is_prorata = False
+        elif (
+            primary_month is not None
+            and recurring_count is not None
+            and start_count > 0
+            and start_count < recurring_count
+            and (parsed_start is None or parsed_start.day > 7 or start_count <= max(1, recurring_count - 2))
+        ):
+            is_prorata = True
+
+    return {
+        "is_start_month_prorata": is_prorata,
+        "start_month_name": start_name,
+        "start_month_count": start_count,
+        "start_month_total": start_total,
+        "recurring_monthly_total": recurring_total,
+        "recurring_month_name": recurring_name,
+        "recurring_month_count": int(recurring_count) if recurring_count is not None else None,
+    }
+
+
 def calculate_v6_pricing(
     *,
     service: str,
@@ -466,6 +611,31 @@ def calculate_v6_pricing(
                 field="date_intervention",
             )
 
+        # Fallback mensuel complet si le démarrage a lieu en cours de mois suivant (offset 1)
+        fallback_rec_total = None
+        fallback_rec_count = None
+        if primary_month["offset"] == 1:
+            _, full_m1_dates = _month_dates_for_offset(ref_today, add_months_first_day(ref_today, 1), parsed_days, 1)
+            full_cnt = len(full_m1_dates)
+            if full_cnt > 0:
+                g_rec = 1 if (grand_enabled and g_months == "recurring") else 0
+                s_rec = full_cnt - g_rec
+                rec_labor = Decimal(s_rec) * base_standard * (Decimal("1") - discount_rate) + (
+                    grand_unit_gross * (Decimal("1") - discount_rate) if g_rec else Decimal("0")
+                )
+                rec_travel = (Decimal(s_rec * p_count) + Decimal(g_rec * gp)) * zone_fee if zone_fee is not None else Decimal("0")
+                fallback_rec_total = _to_number(rec_labor + rec_travel)
+                fallback_rec_count = full_cnt
+
+        prorata_meta = _compute_subscription_prorata_meta(
+            parsed_date,
+            parsed_days,
+            months_out,
+            primary_month,
+            fallback_full_month_total=fallback_rec_total,
+            fallback_full_month_count=fallback_rec_count,
+        )
+
         return {
             "service_code": "menage_standard",
             "mode": "subscription",
@@ -489,6 +659,7 @@ def calculate_v6_pricing(
             "options_total": primary_month["options_total"],
             "transport_total": primary_month["transport_total"],
             "total": primary_month["total"],
+            **prorata_meta,
             "months": months_out,
             "zone": zone_info,
             "date": parsed_date.isoformat(),
@@ -599,6 +770,27 @@ def calculate_v6_pricing(
             field="date_intervention",
         )
 
+    fallback_rec_total = None
+    fallback_rec_count = None
+    if primary_month["offset"] == 1:
+        _, full_m1_dates = _month_dates_for_offset(ref_today, add_months_first_day(ref_today, 1), parsed_days, 1)
+        full_cnt = len(full_m1_dates)
+        if full_cnt > 0:
+            rec_sum_ht = Decimal(full_cnt) * (
+                unit_labor_net_ht + options_per_passage_ht + (unit_travel_ht if unit_travel_ht is not None else Decimal("0"))
+            )
+            fallback_rec_total = _to_number(rec_sum_ht)
+            fallback_rec_count = full_cnt
+
+    prorata_meta = _compute_subscription_prorata_meta(
+        parsed_date,
+        parsed_days,
+        months_out,
+        primary_month,
+        fallback_full_month_total=fallback_rec_total,
+        fallback_full_month_count=fallback_rec_count,
+    )
+
     weekly_person_hours = p_count * h_count * freq
     return {
         "service_code": "menage_bureaux",
@@ -619,6 +811,7 @@ def calculate_v6_pricing(
         "options_total": primary_month["options_total"],
         "transport_total": primary_month["transport_total"],
         "total": primary_month["total"],
+        **prorata_meta,
         "suggest_rh_360": weekly_person_hours >= 40,
         "weekly_person_hours": weekly_person_hours,
         "months": months_out,

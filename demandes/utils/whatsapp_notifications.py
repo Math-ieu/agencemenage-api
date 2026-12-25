@@ -147,15 +147,43 @@ def _format_options(fd: dict, is_b2b: bool) -> str:
 
 
 def _format_price_for_whatsapp(demande, fd: dict, server_quote: dict, is_b2b: bool) -> str:
+    from demandes.pricing_engine import extract_subscription_prorata_info
+
     if demande.is_devis or demande.prix is None:
         return "Sur devis HT" if is_b2b else "Sur devis"
 
     is_sub = demande.frequency == demande.ABONNEMENT
-    sub_suffix = "/mois" if is_sub else ""
+    prorata_info = (
+        extract_subscription_prorata_info(server_quote, fd, fallback_date=getattr(demande, "date_intervention", None))
+        if is_sub
+        else None
+    )
+    is_prorata = bool(prorata_info and prorata_info.get("is_start_month_prorata"))
+    recurring_total = prorata_info.get("recurring_monthly_total") if prorata_info else None
     excludes_travel = bool(server_quote.get("price_excludes_travel") or fd.get("price_excludes_travel"))
     travel_note = " (hors déplacement)" if excludes_travel else ""
     tax_mode = server_quote.get("tax_mode") or fd.get("tax_mode") or ("HT" if is_b2b else "TTC")
 
+    if is_sub and is_prorata:
+        s_name = prorata_info.get("start_month_name") or "1er mois"
+        s_cnt = prorata_info.get("start_month_count") or 0
+        cnt_lbl = f"{s_cnt} passage{'s' if s_cnt > 1 else ''}" if s_cnt else "prorata"
+        if tax_mode == "HT":
+            ht_dec = Decimal(str(demande.prix)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            ttc_dec = (ht_dec * Decimal("1.20")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            rec_part = ""
+            if recurring_total is not None:
+                rec_ht = Decimal(str(recurring_total)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                rec_ttc = (rec_ht * Decimal("1.20")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                rec_part = f" — Mensuel récurrent : {_format_money_number(rec_ttc)} MAD TTC/mois ({_format_money_number(rec_ht)} MAD HT)"
+            return f"{_format_money_number(ttc_dec)} MAD TTC ({_format_money_number(ht_dec)} MAD HT + TVA 20%, prorata {s_name} · {cnt_lbl}){rec_part}{travel_note}"
+
+        rec_part = ""
+        if recurring_total is not None:
+            rec_part = f" — Mensuel récurrent : {_format_money_number(recurring_total)} MAD TTC/mois"
+        return f"{_format_money_number(demande.prix)} MAD TTC (prorata {s_name} · {cnt_lbl}){rec_part}{travel_note}"
+
+    sub_suffix = "/mois" if is_sub else ""
     if tax_mode == "HT":
         ht_dec = Decimal(str(demande.prix)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
         ttc_dec = (ht_dec * Decimal("1.20")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)

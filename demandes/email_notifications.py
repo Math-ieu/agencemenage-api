@@ -24,6 +24,7 @@ from django.core.files.storage import default_storage
 from django.utils import timezone
 
 from accounts.emails import get_base_html_template, send_resend_email
+from demandes.pricing_engine import extract_subscription_prorata_info
 
 logger = logging.getLogger(__name__)
 
@@ -478,31 +479,53 @@ def _render_server_pricing_section(demande, quote: dict, fd: dict) -> str:
             False,
         ))
 
+    prorata_info = extract_subscription_prorata_info(quote, fd, fallback_date=getattr(demande, "date_intervention", None))
+    is_prorata = bool(prorata_info and prorata_info.get("is_start_month_prorata"))
+    recurring_total = prorata_info.get("recurring_monthly_total") if prorata_info else None
+    recurring_name = (prorata_info.get("recurring_month_name") if prorata_info else None) or ""
+    recurring_count = prorata_info.get("recurring_month_count") if prorata_info else None
+
     months = quote.get("months") if isinstance(quote.get("months"), list) else []
     if months:
         m_lines = []
+        primary_off = quote.get("primary_month_offset", 0)
         for m in months:
             if not isinstance(m, dict):
                 continue
             m_name = _esc(m.get("name") or "")
             m_cnt = int(m.get("count") or 0)
-            m_tot = _format_money(m.get("total"), currency) if m.get("total") is not None else "—"
+            m_tot = _format_money(m.get("total"), f"{currency} {tax_mode}".strip()) if m.get("total") is not None else "—"
             m_dates = ", ".join(_format_date_fr(d) for d in (m.get("dates") or [])[:12])
             if len(m.get("dates") or []) > 12:
                 m_dates += f" (+{len(m['dates']) - 12} dates)"
-            m_lines.append(f"<strong>{m_name}</strong> : {m_cnt} passage(s) · {m_tot}<br><span style='color:#64748b;font-size:12px;'>{ _esc(m_dates) }</span>")
+            tag_html = ""
+            if is_prorata and m.get("offset") == primary_off and m_cnt > 0:
+                tag_html = ' <span style="background:#fef3c7;color:#92400e;font-size:11px;font-weight:700;padding:1px 6px;border-radius:999px;">Prorata de démarrage</span>'
+            elif m.get("offset") == 1 and primary_off == 0 and m_cnt > 0:
+                tag_html = ' <span style="background:#e0f2fe;color:#0369a1;font-size:11px;font-weight:700;padding:1px 6px;border-radius:999px;">Mois complet récurrent</span>'
+            m_lines.append(
+                f"<strong>{m_name}</strong>{tag_html} : {m_cnt} passage(s) · {m_tot}<br>"
+                f"<span style='color:#64748b;font-size:12px;'>{_esc(m_dates)}</span>"
+            )
         if m_lines:
             rows.append(("Calendrier des passages", "<br>".join(m_lines), True))
 
     total_val = quote.get("total") if quote.get("total") is not None else demande.prix
     if total_val is not None:
+        suffix_travel = " (hors déplacement)" if quote.get("price_excludes_travel") else ""
+        if is_prorata:
+            s_name = prorata_info.get("start_month_name") or "1er mois"
+            s_cnt = prorata_info.get("start_month_count") or 0
+            total_label = f"Total 1er mois (prorata {s_name} · {s_cnt} passage{'s' if s_cnt > 1 else ''})"
+        else:
+            total_label = "Total estimé"
+
         if tax_mode == "HT":
             ht_dec = Decimal(str(total_val)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
             tva_dec = (ht_dec * Decimal("0.20")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
             ttc_dec = (ht_dec + tva_dec).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-            suffix_travel = " (hors déplacement)" if quote.get("price_excludes_travel") else ""
             rows.append((
-                "Total estimé",
+                total_label,
                 (
                     f'<strong style="font-size:15px;color:#007e6d;">{_esc(_format_money(ht_dec, "DH HT"))}{_esc(suffix_travel)}</strong><br>'
                     f'<span style="color:#475569;font-size:12px;">TVA 20 % : {_esc(_format_money(tva_dec, "DH"))} · '
@@ -511,12 +534,31 @@ def _render_server_pricing_section(demande, quote: dict, fd: dict) -> str:
                 True,
             ))
         else:
-            suffix_travel = " (hors déplacement)" if quote.get("price_excludes_travel") else ""
             rows.append((
-                "Total estimé",
+                total_label,
                 f'<strong style="font-size:15px;color:#007e6d;">{_esc(_format_money(total_val, "DH TTC"))}{_esc(suffix_travel)}</strong>',
                 True,
             ))
+
+        if recurring_total is not None and (is_prorata or Decimal(str(recurring_total)) != Decimal(str(total_val))):
+            rec_suffix_meta = f" ({recurring_name} · {recurring_count} passages)" if recurring_name and recurring_count else (f" ({recurring_name})" if recurring_name else "")
+            if tax_mode == "HT":
+                rec_ht = Decimal(str(recurring_total)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                rec_ttc = (rec_ht * Decimal("1.20")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                rows.append((
+                    f"Montant mensuel récurrent{rec_suffix_meta}",
+                    (
+                        f'<strong style="font-size:14px;color:#0f172a;">{_esc(_format_money(rec_ht, "DH HT"))}/mois{_esc(suffix_travel)}</strong><br>'
+                        f'<span style="color:#475569;font-size:12px;">Soit {_esc(_format_money(rec_ttc, "DH TTC"))}/mois (TVA 20 %)</span>'
+                    ),
+                    True,
+                ))
+            else:
+                rows.append((
+                    f"Montant mensuel récurrent{rec_suffix_meta}",
+                    f'<strong style="font-size:14px;color:#0f172a;">{_esc(_format_money(recurring_total, "DH TTC"))}/mois{_esc(suffix_travel)}</strong>',
+                    True,
+                ))
 
     if quote.get("suggest_rh_360"):
         rows.append((
@@ -553,12 +595,39 @@ def build_demande_agency_email_job(demande_id: int) -> dict | None:
     display_who = f"{entity_name} ({client_full_name})" if entity_name and client_full_name and entity_name != client_full_name else (entity_name or client_full_name or "Client")
 
     tax_mode = _normalize_tax_mode(server_quote.get("tax_mode") or fd.get("tax_mode"), is_b2b=is_b2b)
+    prorata_info = extract_subscription_prorata_info(server_quote, fd, fallback_date=demande.date_intervention)
+    is_prorata = bool(prorata_info and prorata_info.get("is_start_month_prorata"))
+    recurring_total = prorata_info.get("recurring_monthly_total") if prorata_info else None
+    recurring_banner_html = ""
+
     if demande.is_devis or demande.prix is None:
         price_badge = f"Sur devis{' HT' if is_b2b else ''}"
-    elif server_quote.get("price_excludes_travel"):
-        price_badge = f"{_format_money(demande.prix, f'DH {tax_mode}')} (hors déplacement)"
     else:
-        price_badge = _format_money(demande.prix, f"DH {tax_mode}")
+        travel_suffix = " (hors déplacement)" if server_quote.get("price_excludes_travel") else ""
+        base_price = _format_money(demande.prix, f"DH {tax_mode}")
+        if is_prorata:
+            s_name = prorata_info.get("start_month_name") or "1er mois"
+            s_cnt = prorata_info.get("start_month_count") or 0
+            price_badge = f"{base_price} (prorata {s_name} · {s_cnt} pass.){travel_suffix}"
+            if recurring_total is not None:
+                rec_str = _format_money(recurring_total, f"DH {tax_mode}")
+                r_name = prorata_info.get("recurring_month_name") or ""
+                r_cnt = prorata_info.get("recurring_month_count")
+                r_meta = f" ({r_name} · {r_cnt} pass.)" if r_name and r_cnt else ""
+                recurring_banner_html = (
+                    f'<div style="font-size:13px;color:#0f172a;font-weight:700;margin-top:3px;">'
+                    f'Mensuel récurrent : {_esc(rec_str)}/mois{_esc(r_meta)}{_esc(travel_suffix)}'
+                    f'</div>'
+                )
+        else:
+            price_badge = f"{base_price}{travel_suffix}"
+            if recurring_total is not None and Decimal(str(recurring_total)) != Decimal(str(demande.prix)):
+                rec_str = _format_money(recurring_total, f"DH {tax_mode}")
+                recurring_banner_html = (
+                    f'<div style="font-size:13px;color:#334155;font-weight:600;margin-top:3px;">'
+                    f'Mensuel récurrent ensuite : {_esc(rec_str)}/mois{_esc(travel_suffix)}'
+                    f'</div>'
+                )
 
     city_display = (client.city if client else "") or fd.get("city") or fd.get("cities") or "Non précisée"
     segment_label = "Entreprise" if is_b2b else "Particulier"
@@ -571,7 +640,8 @@ def build_demande_agency_email_job(demande_id: int) -> dict | None:
         f'{_esc(segment_label)} · {_esc(demande.get_frequency_display()) if hasattr(demande, "get_frequency_display") else _esc(demande.frequency)}'
         f'</div>'
         f'<div style="font-size:20px;font-weight:800;color:#0f172a;margin:4px 0;">{_esc(demande.service)}</div>'
-        f'<div style="font-size:14px;color:#007e6d;font-weight:700;">Tarif : {_esc(price_badge)}</div>'
+        f'<div style="font-size:14px;color:#007e6d;font-weight:700;">{"1er mois (prorata)" if is_prorata else "Tarif"} : {_esc(price_badge)}</div>'
+        f'{recurring_banner_html}'
         f'<div style="font-size:12px;color:#64748b;margin-top:4px;">Référence : #{demande.pk} · Reçue le {_esc(_format_datetime_casablanca(demande.created_at))}</div>'
         f'</div>'
     )
