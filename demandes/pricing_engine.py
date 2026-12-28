@@ -19,13 +19,37 @@ from __future__ import annotations
 
 import calendar
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 from zoneinfo import ZoneInfo
 
 from site_settings.zones import get_zones_referentiel, lookup_zone, normalize_zone_text
 
 CASABLANCA_TZ = ZoneInfo("Africa/Casablanca")
+
+# Règles horaires publiques RES-01 / RES-02 (heure serveur Africa/Casablanca)
+MORNING_CUTOFF_HOUR = 20        # Clôture demain matin à 20h00 heure du Maroc (inclus), sans réouverture à minuit
+MORNING_END_HOUR = 13           # Définition métier existante : matin < 13h00 (08h-12h59), après-midi >= 13h00
+AFTERNOON_FLEX_END_HOUR = 18    # Fin de fenêtre après-midi flexible le jour même
+EVENING_FLEX_END_HOUR = 22      # Fin de fenêtre "Après fermeture" (Bureaux) le jour même
+
+MSG_MORNING_TOMORROW_CLOSED = (
+    "Les réservations pour demain matin sont closes à partir de 20 h. "
+    "Choisissez un autre créneau."
+)
+MSG_MORNING_TODAY_CLOSED = (
+    "Les réservations pour ce matin sont closes depuis 20 h la veille. "
+    "Choisissez l'après-midi ou une date ultérieure."
+)
+MSG_SLOT_PAST = (
+    "Ce créneau horaire est déjà passé. Veuillez choisir un horaire ultérieur ou une autre date."
+)
+
+SLOT_BOOKING_SERVICES = {
+    "menage_standard",
+    "grand_menage",
+    "menage_bureaux",
+}
 
 STANDARD_HOURLY_RATE = Decimal("60")
 GRAND_HOURLY_RATE = Decimal("70")
@@ -84,12 +108,16 @@ def _to_number(value: Decimal):
     return float(rounded)
 
 
-def today_casablanca(now: datetime | None = None) -> date:
+def now_casablanca(now: datetime | None = None) -> datetime:
     if now is None:
-        return datetime.now(CASABLANCA_TZ).date()
+        return datetime.now(CASABLANCA_TZ)
     if now.tzinfo is None:
-        return now.replace(tzinfo=CASABLANCA_TZ).date()
-    return now.astimezone(CASABLANCA_TZ).date()
+        return now.replace(tzinfo=CASABLANCA_TZ)
+    return now.astimezone(CASABLANCA_TZ)
+
+
+def today_casablanca(now: datetime | None = None) -> date:
+    return now_casablanca(now).date()
 
 
 def add_months_first_day(base: date, offset: int) -> date:
@@ -168,9 +196,9 @@ def resolve_service_code(service_name: str, segment: str = "") -> str:
         return "airbnb"
     if "bureaux" in norm or "bureau" in norm:
         return "menage_bureaux"
-    if "gestion 360" in norm or "360" in norm:
+    if "gestion 360" in norm or "360" in norm or "nettoyage cle en main" in norm or "cle en main" in norm:
         return "gestion_360"
-    if "gestion rh" in norm or "placement" in norm or norm == "rh":
+    if "gestion rh" in norm or "placement" in norm or norm == "rh" or "personnel de menage dedie" in norm or "personnel dedie" in norm:
         return "gestion_rh"
     if "chantier" in norm or "travaux" in norm:
         return "fin_chantier_b2b" if is_entreprise else "fin_chantier_b2c"
@@ -194,16 +222,96 @@ QUOTE_ONLY_SERVICES = {
 }
 
 
+def find_first_subscription_occurrence(
+    start_date: date,
+    weekdays: list[int],
+    max_date: date,
+) -> date | None:
+    """Retourne la première date réelle >= start_date correspondant aux jours d'abonnement."""
+    if not weekdays:
+        return None
+    cursor = start_date
+    while cursor <= max_date:
+        if python_weekday_to_js(cursor) in weekdays:
+            return cursor
+        cursor += timedelta(days=1)
+    return None
+
+
+def _parse_hhmm(raw_time: str) -> tuple[int, int] | None:
+    ft = str(raw_time or "").strip()
+    if not ft:
+        return None
+    m = TIME_RE.match(ft)
+    if not m:
+        return None
+    return int(m.group(1)), int(m.group(2))
+
+
+def _classify_flexible_slot(
+    scheduling_type: str = "",
+    scheduling_slot: str = "",
+    preference_horaire: str = "",
+) -> str:
+    """
+    Classe un créneau non fixe en :
+    - 'morning'   : matin explicite ou flexible autorisant implicitement un début le matin
+                    (ex. 'Le matin', 'Matin flexible', 'Avant ouverture', 'Flexible', 'Pendant les heures de travail')
+    - 'afternoon' : après-midi explicite ('L'après-midi', 'Après-midi flexible')
+    - 'evening'   : après fermeture (Bureaux)
+    - 'unspecified': aucun indice horaire fourni
+    """
+    tokens = [
+        normalize_zone_text(scheduling_slot),
+        normalize_zone_text(preference_horaire),
+        normalize_zone_text(scheduling_type),
+    ]
+    combined = " ".join(t for t in tokens if t).strip()
+    if not combined:
+        return "unspecified"
+
+    if "apres fermeture" in combined or "fermeture" in combined:
+        return "evening"
+    if "apres" in combined:
+        return "afternoon"
+    if (
+        "matin" in combined
+        or "avant ouverture" in combined
+        or "ouverture" in combined
+        or "pendant les heures" in combined
+        or "heures de travail" in combined
+        or "flexible" in combined
+        or combined == "flex"
+    ):
+        return "morning"
+    return "unspecified"
+
+
 def validate_schedule_constraints(
     *,
     start_date: date | None,
     is_subscription: bool,
     scheduling_type: str = "",
     fixed_time: str = "",
+    scheduling_slot: str = "",
+    preference_horaire: str = "",
+    service_code: str = "",
+    weekdays=None,
     today: date | None = None,
+    now: datetime | None = None,
     require_date: bool = True,
+    enforce_slot_cutoff: bool = True,
+    strict_unspecified_slot: bool = False,
 ) -> date | None:
-    ref_today = today if today is not None else today_casablanca()
+    if now is not None:
+        ref_now: datetime | None = now_casablanca(now)
+        ref_today = ref_now.date()
+    elif today is not None:
+        ref_now = None
+        ref_today = today
+    else:
+        ref_now = now_casablanca()
+        ref_today = ref_now.date()
 
     if start_date is None:
         if require_date:
@@ -223,13 +331,85 @@ def validate_schedule_constraints(
                 )
 
     sched = normalize_zone_text(scheduling_type)
-    if sched in ("fixed", "fixe", "heure fixe", "heure precise"):
-        ft = str(fixed_time or "").strip()
+    is_fixed_mode = sched in ("fixed", "fixe", "heure fixe", "heure precise")
+    ft = str(fixed_time or "").strip()
+
+    if is_fixed_mode:
         if not ft or not TIME_RE.match(ft):
             raise PricingValidationError(
                 "Veuillez sélectionner une heure précise pour votre intervention.",
                 field="heure_intervention",
             )
+    elif ft and not TIME_RE.match(ft):
+        raise PricingValidationError(
+            "Veuillez sélectionner une heure valide au format HH:MM.",
+            field="heure_intervention",
+        )
+
+    # Contrôles horaires RES-01 & RES-02 (heure serveur Africa/Casablanca)
+    # Applicables uniquement aux réservations avec créneau horaire (pas aux simples devis sans horaire).
+    if (
+        enforce_slot_cutoff
+        and ref_now is not None
+        and start_date is not None
+        and service_code not in QUOTE_ONLY_SERVICES
+    ):
+        effective_date = start_date
+        if is_subscription and weekdays:
+            try:
+                parsed_wd = parse_weekdays(weekdays)
+            except PricingValidationError:
+                parsed_wd = []
+            if parsed_wd:
+                first_occ = find_first_subscription_occurrence(
+                    start_date,
+                    parsed_wd,
+                    last_day_of_next_month(ref_today),
+                )
+                if first_occ is not None:
+                    effective_date = first_occ
+
+        ref_tomorrow = ref_today + timedelta(days=1)
+
+        # Déterminer si une heure précise est fournie (explicitement ou via preference_horaire)
+        parsed_hm = _parse_hhmm(ft)
+        if parsed_hm is None and preference_horaire:
+            parsed_hm = _parse_hhmm(str(preference_horaire))
+
+        if parsed_hm is not None:
+            slot_h, slot_m = parsed_hm
+            slot_minutes = slot_h * 60 + slot_m
+            now_minutes = ref_now.hour * 60 + ref_now.minute
+            is_morning_hour = slot_h < MORNING_END_HOUR
+
+            if effective_date == ref_today:
+                if slot_minutes <= now_minutes:
+                    raise PricingValidationError(MSG_SLOT_PAST, field="heure_intervention")
+                if is_morning_hour:
+                    raise PricingValidationError(MSG_MORNING_TODAY_CLOSED, field="heure_intervention")
+            elif effective_date == ref_tomorrow:
+                if is_morning_hour and ref_now.hour >= MORNING_CUTOFF_HOUR:
+                    raise PricingValidationError(MSG_MORNING_TOMORROW_CLOSED, field="heure_intervention")
+        else:
+            slot_kind = _classify_flexible_slot(
+                scheduling_type=scheduling_type,
+                scheduling_slot=scheduling_slot,
+                preference_horaire=preference_horaire,
+            )
+            if slot_kind == "unspecified" and strict_unspecified_slot:
+                slot_kind = "morning"
+
+            if slot_kind == "morning":
+                if effective_date == ref_today:
+                    raise PricingValidationError(MSG_MORNING_TODAY_CLOSED, field="preference_horaire")
+                if effective_date == ref_tomorrow and ref_now.hour >= MORNING_CUTOFF_HOUR:
+                    raise PricingValidationError(MSG_MORNING_TOMORROW_CLOSED, field="preference_horaire")
+            elif slot_kind == "afternoon":
+                if effective_date == ref_today and ref_now.hour >= AFTERNOON_FLEX_END_HOUR:
+                    raise PricingValidationError(MSG_SLOT_PAST, field="preference_horaire")
+            elif slot_kind == "evening":
+                if effective_date == ref_today and ref_now.hour >= EVENING_FLEX_END_HOUR:
+                    raise PricingValidationError(MSG_SLOT_PAST, field="preference_horaire")
 
     return start_date
 
@@ -427,6 +607,8 @@ def calculate_v6_pricing(
     start_date=None,
     scheduling_type: str = "",
     fixed_time: str = "",
+    scheduling_slot: str = "",
+    preference_horaire: str = "",
     frequency_per_week: int | None = None,
     weekdays=None,
     products: bool = False,
@@ -437,13 +619,24 @@ def calculate_v6_pricing(
     grand_months: str = "recurring",
     segment: str = "",
     today: date | None = None,
+    now: datetime | None = None,
     referentiel: dict | None = None,
+    enforce_slot_cutoff: bool = True,
+    strict_unspecified_slot: bool = False,
 ) -> dict:
     """
     Calcule le tarif officiel V6 RC3 côté serveur.
     Ne retourne JAMAIS de montant falsifiable et n'applique JAMAIS de 0 DH implicite sur une zone inconnue/null.
     """
-    ref_today = today if today is not None else today_casablanca()
+    if now is not None:
+        ref_now = now_casablanca(now)
+        ref_today = ref_now.date()
+    elif today is not None:
+        ref_now = None
+        ref_today = today
+    else:
+        ref_now = now_casablanca()
+        ref_today = ref_now.date()
     service_code = resolve_service_code(service, segment=segment)
     norm_mode = normalize_zone_text(mode).replace("-", "").replace("_", "").replace(" ", "")
     is_sub = norm_mode in ("sub", "subscription", "abonnement", "abonne", "recurrent", "recurring")
@@ -458,8 +651,11 @@ def calculate_v6_pricing(
                 is_subscription=False,
                 scheduling_type=scheduling_type,
                 fixed_time=fixed_time,
-                today=ref_today,
+                service_code=service_code,
+                today=ref_today if ref_now is None else None,
+                now=ref_now,
                 require_date=False,
+                enforce_slot_cutoff=False,
             )
         return {
             "service_code": service_code,
@@ -490,8 +686,15 @@ def calculate_v6_pricing(
         is_subscription=is_sub,
         scheduling_type=scheduling_type,
         fixed_time=fixed_time,
-        today=ref_today,
+        scheduling_slot=scheduling_slot,
+        preference_horaire=preference_horaire,
+        service_code=service_code,
+        weekdays=weekdays,
+        today=ref_today if ref_now is None else None,
+        now=ref_now,
         require_date=True,
+        enforce_slot_cutoff=enforce_slot_cutoff,
+        strict_unspecified_slot=strict_unspecified_slot,
     )
 
     ref = referentiel if referentiel is not None else get_zones_referentiel()

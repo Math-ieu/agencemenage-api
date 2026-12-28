@@ -121,7 +121,7 @@ FORMULAIRE_FIELD_LABELS = {
     "promo_code": "Code promo saisi",
     "landmark": "Point de repère / indications",
     "ice": "ICE",
-    "suggest_rh_360": "Volume >= 40h/sem (éligible Gestion RH / 360°)",
+    "suggest_rh_360": "Volume >= 40h/sem (éligible Personnel de ménage dédié / Nettoyage clé en main)",
     "notes": "Remarques / précisions client",
 }
 
@@ -563,7 +563,7 @@ def _render_server_pricing_section(demande, quote: dict, fd: dict) -> str:
     if quote.get("suggest_rh_360"):
         rows.append((
             "Alerte commerciale",
-            '<strong style="color:#b45309;">Volume >= 40 h/semaine — proposer Gestion RH ou Gestion 360°</strong>',
+            '<strong style="color:#b45309;">Volume >= 40 h/semaine — proposer Personnel de ménage dédié ou Nettoyage clé en main</strong>',
             True,
         ))
 

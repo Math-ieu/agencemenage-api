@@ -36,6 +36,10 @@ def get_segment_from_service(service_name):
         or "gestion rh" in normalized
         or "gestion 360" in normalized
         or "360" in normalized
+        or "personnel de menage dedie" in normalized
+        or "personnel dedie" in normalized
+        or "nettoyage cle en main" in normalized
+        or "cle en main" in normalized
     ):
         return Demande.ENTREPRISE
     

@@ -326,6 +326,7 @@ TRACKING_CAPI_META_ENABLED = config('TRACKING_CAPI_META_ENABLED', default=False,
 TRACKING_CAPI_OPENAI_ENABLED = config('TRACKING_CAPI_OPENAI_ENABLED', default=False, cast=bool)
 TRACKING_CAPI_P2_ENABLED = config('TRACKING_CAPI_P2_ENABLED', default=False, cast=bool)
 TRACKING_CAPI_VALIDATE_ONLY = config('TRACKING_CAPI_VALIDATE_ONLY', default=True, cast=bool)
+TRACKING_CAPI_MIN_OCCURRED_AT = config('TRACKING_CAPI_MIN_OCCURRED_AT', default='').strip()
 
 import json as _json
 

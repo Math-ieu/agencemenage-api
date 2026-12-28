@@ -127,11 +127,24 @@ def get_devis_template(demande, client_name):
             return "devis_menage_bureaux_abonnement_v1", [num, _freq_jours(demande), montant, _remise_phrase(demande)]
         return "devis_menage_bureaux_ponctuel_v1", [num, _duree(demande), _nb_interv(demande), montant]
 
-    # Gestion 360° et Placement flexible (entreprise HT)
+    # Nettoyage clé en main (ex-Gestion 360°) et Personnel de ménage dédié (ex-Gestion RH / Placement flexible)
     service_type = str(form.get("service_type") or "").lower()
-    if "gestion 360" in service or "gestion360" in service or service_type in ("premium", "gestion360"):
+    if (
+        "gestion 360" in service
+        or "gestion360" in service
+        or "cle en main" in service
+        or "clé en main" in service
+        or service_type in ("premium", "gestion360")
+    ):
         return "devis_gestion_360_v1", [num, _nb_interv(demande), _heures_jour(demande), _freq_jours(demande), montant]
-    if "placement" in service or "gestion" in service:
+    if (
+        "placement" in service
+        or "gestion" in service
+        or "personnel de menage dedie" in service
+        or "personnel de ménage dédié" in service
+        or "personnel dedie" in service
+        or "personnel dédié" in service
+    ):
         return "devis_placement_flexible_v1", [num, _nb_interv(demande), _heures_jour(demande), _freq_jours(demande), montant]
 
     # Grand ménage (ponctuel / abonnement)

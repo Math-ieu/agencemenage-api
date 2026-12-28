@@ -20,7 +20,7 @@ from agents.views import AgentViewSet
 from demandes.views import (
     DemandeViewSet, PublicDemandeCreateView, AuditLogViewSet, DocumentViewSet,
     AppNotificationViewSet, FeteReligieuseViewSet, ContactLeadViewSet, PublicContactLeadCreateView,
-    PublicPricingQuoteView, PublicAttachmentUploadView, PrivateAttachmentDownloadView,
+    PublicServerTimeView, PublicPricingQuoteView, PublicAttachmentUploadView, PrivateAttachmentDownloadView,
     PublicConsentRevokeView,
     OutboxHealthView,
     CrmRoasReportView,
@@ -74,6 +74,8 @@ urlpatterns = [
     path('api/public/site-config', SiteConfigPublicView.as_view(), name='public_site_config_no_slash'),
     path('api/public/zones/', PublicZonesView.as_view(), name='public_zones'),
     path('api/public/zones', PublicZonesView.as_view(), name='public_zones_no_slash'),
+    path('api/public/server-time/', PublicServerTimeView.as_view(), name='public_server_time'),
+    path('api/public/server-time', PublicServerTimeView.as_view(), name='public_server_time_no_slash'),
     path('api/public/pricing/quote/', PublicPricingQuoteView.as_view(), name='public_pricing_quote'),
     path('api/public/pricing/quote', PublicPricingQuoteView.as_view(), name='public_pricing_quote_no_slash'),
     path('api/public/attachments/', PublicAttachmentUploadView.as_view(), name='public_attachment_upload'),

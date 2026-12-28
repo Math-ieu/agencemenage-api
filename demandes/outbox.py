@@ -396,6 +396,32 @@ def process_claimed_delivery(
         delivery.save(update_fields=["status", "lease_until", "last_error_code", "last_error_message"])
         return delivery
 
+    # 1b. Garde-fou environnement (TR07) : en production, ne jamais rejouer un événement test/préprod
+    current_env = str(getattr(settings, "TRACKING_ENVIRONMENT", "test") or "test").strip().lower()
+    if current_env == "production" and event.environment != "production":
+        delivery.status = OutboxDelivery.STATUS_BLOCKED
+        delivery.lease_until = None
+        delivery.last_error_code = "non_production_event_blocked"
+        delivery.last_error_message = "Événement non-production bloqué sur l'environnement de production."
+        delivery.save(update_fields=["status", "lease_until", "last_error_code", "last_error_message"])
+        return delivery
+
+    # 1c. Garde-fou horodatage minimal GO n°2 (TR07) : empêche toute reprise d'un stock historique antérieur sans purge DB
+    min_occurred_raw = str(getattr(settings, "TRACKING_CAPI_MIN_OCCURRED_AT", "") or "").strip()
+    if min_occurred_raw:
+        from django.utils.dateparse import parse_datetime
+        min_dt = parse_datetime(min_occurred_raw)
+        if min_dt is not None:
+            if timezone.is_naive(min_dt):
+                min_dt = timezone.make_aware(min_dt, timezone.utc)
+            if event.occurred_at < min_dt:
+                delivery.status = OutboxDelivery.STATUS_BLOCKED
+                delivery.lease_until = None
+                delivery.last_error_code = "pre_go_live_cutoff"
+                delivery.last_error_message = "Événement antérieur au seuil TRACKING_CAPI_MIN_OCCURRED_AT (0 reprise historique)."
+                delivery.save(update_fields=["status", "lease_until", "last_error_code", "last_error_message"])
+                return delivery
+
     # 2. Garde-fou feature flag par destination (circuit-breaker TR-23)
     if not is_destination_enabled(delivery.destination):
         delivery.status = OutboxDelivery.STATUS_BLOCKED
@@ -539,9 +565,261 @@ def get_outbox_health_metrics() -> dict:
 
     return {
         "enabled_destinations": get_enabled_destinations(),
+        "tracking_flags": {
+            "environment": str(getattr(settings, "TRACKING_ENVIRONMENT", "test") or "test").strip().lower(),
+            "validate_only": bool(getattr(settings, "TRACKING_CAPI_VALIDATE_ONLY", True)),
+            "p2_enabled": bool(getattr(settings, "TRACKING_CAPI_P2_ENABLED", False)),
+            "min_occurred_at": str(getattr(settings, "TRACKING_CAPI_MIN_OCCURRED_AT", "") or "").strip() or None,
+            "destinations": {
+                "google": is_destination_enabled(OutboxDelivery.DEST_GOOGLE),
+                "meta": is_destination_enabled(OutboxDelivery.DEST_META),
+                "openai": is_destination_enabled(OutboxDelivery.DEST_OPENAI),
+            },
+        },
         "totals_by_status": totals,
         "by_destination": by_destination,
         "oldest_pending_age_seconds": oldest_pending_age_sec,
         "acceptance_rate_percent": acceptance_rate,
         "generated_at": now.isoformat(),
+    }
+
+
+def get_outbox_detailed_inventory() -> dict:
+    """
+    Inventaire quantifié complet sans aucune PII (TR07 & TR04) :
+    - BusinessEvent par environnement / type / origine / service / consentement / jour
+    - OutboxDelivery par régie / statut / environnement / jour / origine / consentement / motif
+    - Compteurs anonymes d'exclusion SAV & Recrutement (ContactLead vs BusinessEvent)
+    - Politique de reprise exacte du worker (zéro reprise historique non autorisée)
+    """
+    from collections import Counter
+    from .models import ContactLead
+
+    now = timezone.now()
+    be_rows = []
+    be_counter = Counter()
+    be_services = Counter()
+
+    for ev in BusinessEvent.objects.all().only(
+        "event_id", "event_type", "entity_namespace", "occurred_at",
+        "environment", "eligibility", "consent_granted", "consent_revoked_at", "payload"
+    ):
+        day = ev.occurred_at.date().isoformat() if ev.occurred_at else "unknown"
+        svc = str((ev.payload or {}).get("service") or "none").strip().lower()
+        revoked = ev.consent_revoked_at is not None
+        be_counter[(ev.environment, ev.event_type, ev.entity_namespace, svc, bool(ev.eligibility), bool(ev.consent_granted), revoked, day)] += 1
+        be_services[svc] += 1
+
+    for (env, etype, ns, svc, elig, cg, rev, day), cnt in sorted(be_counter.items()):
+        be_rows.append({
+            "environment": env,
+            "event_type": etype,
+            "origin": ns,
+            "service": svc,
+            "eligibility": elig,
+            "consent_granted": cg,
+            "consent_revoked": rev,
+            "day": day,
+            "count": cnt,
+        })
+
+    deliv_counter = Counter()
+    oldest_pending_item = None
+    next_due_retry = None
+    total_deliveries = 0
+
+    for d in OutboxDelivery.objects.select_related("event").order_by("created_at"):
+        total_deliveries += 1
+        ev = d.event
+        day = ev.occurred_at.date().isoformat() if ev.occurred_at else "unknown"
+        svc = str((ev.payload or {}).get("service") or "none").strip().lower()
+        reason = d.last_error_code or ("none" if d.status in (OutboxDelivery.STATUS_ACCEPTED, OutboxDelivery.STATUS_CONFIRMED) else d.status)
+        deliv_counter[(d.destination, d.status, ev.environment, day, ev.entity_namespace, svc, bool(ev.consent_granted), reason)] += 1
+
+        if d.status in (OutboxDelivery.STATUS_PENDING, OutboxDelivery.STATUS_RETRY):
+            if oldest_pending_item is None:
+                oldest_pending_item = {
+                    "destination": d.destination,
+                    "status": d.status,
+                    "environment": ev.environment,
+                    "occurred_at": ev.occurred_at.isoformat() if ev.occurred_at else None,
+                    "created_at": d.created_at.isoformat() if d.created_at else None,
+                    "attempt_count": d.attempt_count,
+                    "next_retry_at": d.next_retry_at.isoformat() if d.next_retry_at else None,
+                    "expires_at": d.expires_at.isoformat() if d.expires_at else None,
+                }
+            if d.next_retry_at and (next_due_retry is None or d.next_retry_at < next_due_retry):
+                next_due_retry = d.next_retry_at
+
+    deliv_rows = [
+        {
+            "destination": dest,
+            "status": st,
+            "environment": env,
+            "day": day,
+            "origin": ns,
+            "service": svc,
+            "consent_granted": cg,
+            "reason": reason,
+            "count": cnt,
+        }
+        for (dest, st, env, day, ns, svc, cg, reason), cnt in sorted(deliv_counter.items())
+    ]
+
+    excluded_leads_counts = {
+        "sav_leads_total": ContactLead.objects.filter(Q(segment=ContactLead.SAV) | Q(channel=ContactLead.CHANNEL_SAV)).count(),
+        "recruitment_leads_total": ContactLead.objects.filter(Q(segment=ContactLead.CANDIDAT) | Q(channel=ContactLead.CHANNEL_RECRUITMENT)).count(),
+        "excluded_leads_with_event_id": ContactLead.objects.filter(
+            Q(segment__in=[ContactLead.SAV, ContactLead.CANDIDAT]) | Q(channel__in=[ContactLead.CHANNEL_SAV, ContactLead.CHANNEL_RECRUITMENT])
+        ).exclude(event_id__isnull=True).exclude(event_id="").count(),
+        "business_events_for_non_commercial_service": sum(
+            cnt for svc, cnt in be_services.items() if svc not in COMMERCIAL_LEAD_SERVICE_CODES
+        ),
+    }
+
+    return {
+        "generated_at": now.isoformat(),
+        "business_events_total": sum(be_counter.values()),
+        "business_events_breakdown": be_rows,
+        "outbox_deliveries_total": total_deliveries,
+        "outbox_deliveries_breakdown": deliv_rows,
+        "oldest_pending_or_retry": oldest_pending_item,
+        "next_retry_at": next_due_retry.isoformat() if next_due_retry else None,
+        "exclusion_proof_counts": excluded_leads_counts,
+        "replay_policy": {
+            "claims_only_statuses": ["pending", "retry", "processing(expired_lease)"],
+            "never_replays_statuses": ["blocked", "accepted", "confirmed", "failed", "expired"],
+            "enqueues_when_destination_disabled": False,
+            "blocks_non_production_events_in_prod": True,
+            "min_occurred_at_cutoff": str(getattr(settings, "TRACKING_CAPI_MIN_OCCURRED_AT", "") or "").strip() or None,
+            "expiry_windows_days": DESTINATION_EXPIRY_DAYS,
+            "rechecks_before_every_http_call": [
+                "eligibility",
+                "consent_granted",
+                "consent_revoked_at is None",
+                "environment == production",
+                "occurred_at >= TRACKING_CAPI_MIN_OCCURRED_AT (if set)",
+                "destination_enabled_flag",
+                "now < expires_at",
+            ],
+        },
+    }
+
+
+def get_crm_and_cndp_audit_snapshot() -> dict:
+    """
+    Relevé strictement lecture seule et 100 % expurgé (0 PII) pour clore :
+    - CRM01 : rapprochement indexé #169/#170/#171 (service, ville, fréquence, prix, statut, source, consentement, marqueurs).
+    - CRM04 : dépendances des essais V5 #154–#161 / clients #132–#134 + compteurs anonymisés demandes / abonnements / ContactLead.
+    - CNDP01 : inventaire anonymisé des pièces jointes privées (Vercel Blob Paris cdg1 vs Tigris).
+    """
+    from collections import Counter
+    from .models import ContactLead, Demande, Document, NRPLog, PrivateAttachment
+    from finance.models import Facture, Paiement
+
+    now = timezone.now()
+
+    # 1. CRM01 — Demandes #169, #170, #171 (strictement sans PII)
+    recent_v6 = []
+    for d in Demande.objects.select_related("client").filter(pk__in=[169, 170, 171]).order_by("pk"):
+        attr = d.marketing_attribution if isinstance(d.marketing_attribution, dict) else {}
+        tech = attr.get("technical_ids") if isinstance(attr.get("technical_ids"), dict) else {}
+        fd = d.formulaire_data if isinstance(d.formulaire_data, dict) else {}
+        recent_v6.append({
+            "demande_id": d.pk,
+            "created_at": d.created_at.isoformat() if d.created_at else None,
+            "service": d.service,
+            "segment": d.segment,
+            "city": (d.client.city if d.client else "") or fd.get("city") or "",
+            "frequency": d.frequency,
+            "frequency_label": d.frequency_label,
+            "prix": float(d.prix) if d.prix is not None else None,
+            "is_devis": bool(d.is_devis),
+            "statut": d.statut,
+            "statut_paiement": d.statut_paiement,
+            "stored_source_label": attr.get("source_label") or "",
+            "utm_source": attr.get("utm_source") or "",
+            "utm_medium": attr.get("utm_medium") or "",
+            "has_utm_campaign": bool(attr.get("utm_campaign") or attr.get("campaign")),
+            "consent_granted": attr.get("consent_granted"),
+            "markers_present": {
+                "gclid": bool(tech.get("gclid")),
+                "gbraid": bool(tech.get("gbraid")),
+                "wbraid": bool(tech.get("wbraid")),
+                "fbclid": bool(tech.get("fbclid")),
+                "oppref": bool(tech.get("oppref")),
+                "obref": bool(tech.get("obref")),
+            },
+            "documents_count": d.documents.count(),
+        })
+
+    # 2. CRM04 — Inventaire dépendances essais V5 #154–#161 et clients #132–#134 (0 modification)
+    test_ids = list(range(154, 162))
+    test_client_ids = [132, 133, 134]
+    test_demandes_qs = Demande.objects.filter(pk__in=test_ids)
+    test_deps = {
+        "demandes_found_ids": list(test_demandes_qs.order_by("pk").values_list("pk", flat=True)),
+        "linked_client_ids": sorted(set(test_demandes_qs.exclude(client_id__isnull=True).values_list("client_id", flat=True))),
+        "factures_count": Facture.objects.filter(Q(demande_id__in=test_ids) | Q(client_id__in=test_client_ids)).count(),
+        "paiements_count": Paiement.objects.filter(
+            Q(facture__demande_id__in=test_ids) | Q(facture__client_id__in=test_client_ids)
+        ).count(),
+        "child_demandes_count": Demande.objects.filter(parent_demande_id__in=test_ids).count(),
+        "documents_count": Document.objects.filter(demande_id__in=test_ids).count(),
+        "attachments_count": PrivateAttachment.objects.filter(demande_id__in=test_ids).count(),
+        "nrp_logs_count": NRPLog.objects.filter(demande_id__in=test_ids).count(),
+        "non_test_demandes_on_clients_132_134": Demande.objects.filter(client_id__in=test_client_ids).exclude(pk__in=test_ids).count(),
+    }
+
+    demande_statuts = dict(
+        Counter(Demande.objects.values_list("statut", flat=True))
+    )
+    abo_counts = {
+        "total_parent_abonnements": Demande.objects.filter(frequency=Demande.ABONNEMENT, parent_demande__isnull=True).count(),
+        "active_validated_abonnements": Demande.objects.filter(
+            frequency=Demande.ABONNEMENT,
+            parent_demande__isnull=True,
+        ).exclude(statut__in=[Demande.EN_ATTENTE, Demande.ANNULE, Demande.RESILIE]).count(),
+        "pending_abonnements": Demande.objects.filter(
+            frequency=Demande.ABONNEMENT,
+            parent_demande__isnull=True,
+            statut=Demande.EN_ATTENTE,
+        ).count(),
+    }
+    leads_by_channel = dict(
+        Counter(ContactLead.objects.values_list("channel", flat=True))
+    )
+    leads_converted_count = ContactLead.objects.filter(converted_demande__isnull=False).count()
+
+    # 3. CNDP01 — Inventaire pièces jointes par type & backend (0 PII, 0 nom de fichier)
+    att_breakdown = []
+    att_counter = Counter()
+    for att in PrivateAttachment.objects.all().only("form_type", "storage_backend", "expires_at", "created_at"):
+        expired = bool(att.expires_at and att.expires_at < now)
+        within_180d = bool(
+            att.expires_at and att.created_at and (att.expires_at - att.created_at) <= timedelta(days=180, minutes=5)
+        )
+        att_counter[(att.form_type, att.storage_backend, expired, within_180d)] += 1
+    for (ftype, backend, expired, w180), cnt in sorted(att_counter.items()):
+        att_breakdown.append({
+            "form_type": ftype,
+            "storage_backend": backend,
+            "is_expired": expired,
+            "retention_le_180d": w180,
+            "count": cnt,
+        })
+
+    return {
+        "generated_at": now.isoformat(),
+        "crm01_recent_demandes_169_171": recent_v6,
+        "crm04_v5_tests_154_161_dependencies": test_deps,
+        "crm04_counters": {
+            "demandes_total": Demande.objects.count(),
+            "demandes_by_statut": demande_statuts,
+            "abonnements": abo_counts,
+            "contact_leads_total": ContactLead.objects.count(),
+            "contact_leads_by_channel": leads_by_channel,
+            "contact_leads_converted_count": leads_converted_count,
+        },
+        "cndp01_private_attachments_inventory": att_breakdown,
     }

@@ -3503,6 +3503,46 @@ class ContactLeadViewSet(viewsets.ModelViewSet):
             )
 
 
+class PublicServerTimeView(APIView):
+    """
+    Endpoint public léger (no-store) exposant l'heure serveur de référence Africa/Casablanca
+    et les bornes métier RES-01 / RES-02 pour synchroniser les formulaires publics.
+    """
+    permission_classes = [AllowAny]
+    authentication_classes = []
+
+    def get(self, request, *args, **kwargs):
+        from .pricing_engine import (
+            AFTERNOON_FLEX_END_HOUR,
+            EVENING_FLEX_END_HOUR,
+            MORNING_CUTOFF_HOUR,
+            MORNING_END_HOUR,
+            now_casablanca,
+        )
+
+        now_casa = now_casablanca()
+        tomorrow_iso = (now_casa.date() + datetime.timedelta(days=1)).isoformat()
+        resp = Response(
+            {
+                "server_time_iso": now_casa.isoformat(),
+                "server_epoch_ms": int(now_casa.timestamp() * 1000),
+                "timezone": "Africa/Casablanca",
+                "date_iso": now_casa.date().isoformat(),
+                "tomorrow_iso": tomorrow_iso,
+                "hour": now_casa.hour,
+                "minute": now_casa.minute,
+                "morning_cutoff_hour": MORNING_CUTOFF_HOUR,
+                "morning_end_hour": MORNING_END_HOUR,
+                "afternoon_cutoff_hour": AFTERNOON_FLEX_END_HOUR,
+                "evening_cutoff_hour": EVENING_FLEX_END_HOUR,
+            },
+            status=status.HTTP_200_OK,
+        )
+        resp["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        resp["Pragma"] = "no-cache"
+        return resp
+
+
 class PublicPricingQuoteView(APIView):
     """
     Endpoint public (POST) calculant le tarif officiel V6 RC3 côté serveur
@@ -3531,6 +3571,8 @@ class PublicPricingQuoteView(APIView):
                 start_date=data.get("date") or data.get("start_date") or data.get("date_intervention"),
                 scheduling_type=data.get("scheduling_type") or data.get("timeType") or "",
                 fixed_time=data.get("fixed_time") or data.get("fixedTime") or data.get("heure_intervention") or "",
+                scheduling_slot=data.get("scheduling_slot") or data.get("schedulingSlot") or "",
+                preference_horaire=data.get("preference_horaire") or "",
                 frequency_per_week=data.get("frequency_per_week") if data.get("frequency_per_week") is not None else data.get("frequencyPerWeek"),
                 weekdays=data.get("weekdays") if data.get("weekdays") is not None else data.get("days"),
                 products=bool(data.get("products", False)),
@@ -3540,6 +3582,7 @@ class PublicPricingQuoteView(APIView):
                 grand_hours=data.get("grand_hours") if data.get("grand_hours") is not None else data.get("grandHours"),
                 grand_months=data.get("grand_months") or data.get("grandMonths") or "recurring",
                 segment=data.get("segment", ""),
+                strict_unspecified_slot=False,
             )
         except PricingValidationError as exc:
             return Response(
@@ -3724,11 +3767,19 @@ class OutboxHealthView(APIView):
                 {'detail': "Accès réservé aux administrateurs."},
                 status=status.HTTP_403_FORBIDDEN,
             )
-        from .outbox import get_outbox_health_metrics
+        from .outbox import (
+            get_crm_and_cndp_audit_snapshot,
+            get_outbox_detailed_inventory,
+            get_outbox_health_metrics,
+        )
         payload = get_outbox_health_metrics()
         if str(request.query_params.get('verify_auth', '')).strip().lower() in ('1', 'true', 'yes'):
             from .capi_connectors import verify_capi_credentials
             payload['credentials_check'] = verify_capi_credentials()
+        if str(request.query_params.get('inventory', '')).strip().lower() in ('1', 'true', 'yes'):
+            payload['inventory'] = get_outbox_detailed_inventory()
+        if str(request.query_params.get('crm_audit', '')).strip().lower() in ('1', 'true', 'yes'):
+            payload['crm_audit'] = get_crm_and_cndp_audit_snapshot()
         return Response(payload, status=status.HTTP_200_OK)
 
 

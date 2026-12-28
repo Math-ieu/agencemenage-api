@@ -1650,13 +1650,15 @@ class PublicDemandeCreateSerializer(serializers.ModelSerializer):
                 if client_updates:
                     client.save(update_fields=client_updates)
 
-            # V6 RC3 : Validation calendrier Africa/Casablanca + recalcul tarifaire serveur anti-falsification
+            # V6 RC3 / RC4.1 : Validation calendrier & créneaux Africa/Casablanca (RES-01 / RES-02) + recalcul tarifaire serveur anti-falsification
             from decimal import Decimal
             from .pricing_engine import (
                 QUOTE_ONLY_SERVICES,
+                SLOT_BOOKING_SERVICES,
                 PricingValidationError,
                 apply_promo_to_v6_quote,
                 calculate_v6_pricing,
+                now_casablanca,
                 resolve_service_code,
                 validate_schedule_constraints,
             )
@@ -1674,21 +1676,42 @@ class PublicDemandeCreateSerializer(serializers.ModelSerializer):
                 or validated_data.get('preference_horaire')
                 or ''
             )
+            sched_slot = (
+                fd_dict.get('scheduling_slot')
+                or fd_dict.get('schedulingSlot')
+                or ''
+            )
+            pref_horaire = validated_data.get('preference_horaire') or ''
             fixed_time_val = (
                 fd_dict.get('fixed_time')
                 or fd_dict.get('fixedTime')
                 or validated_data.get('heure_intervention')
                 or ''
             )
+            req_weekdays = (
+                fd_dict.get('weekdays')
+                if fd_dict.get('weekdays') is not None
+                else fd_dict.get('days')
+            )
+            server_now_casa = now_casablanca()
+            is_slot_service = service_code in SLOT_BOOKING_SERVICES
+            has_explicit_time_slot = bool(str(fixed_time_val).strip() or str(pref_horaire).strip() or str(sched_slot).strip())
 
-            # Contrôles calendaires de base (date passée interdite, abonnement <= fin mois suivant, heure fixe requise si fixe)
+            # Contrôles calendaires & horaires RES-01 / RES-02 (date/heure passée interdite, clôture demain matin 20h00 Maroc sans réouverture minuit)
             try:
                 validate_schedule_constraints(
                     start_date=validated_data.get('date_intervention'),
                     is_subscription=is_sub_req,
                     scheduling_type=sched_type,
                     fixed_time=fixed_time_val,
+                    scheduling_slot=sched_slot,
+                    preference_horaire=pref_horaire,
+                    service_code=service_code,
+                    weekdays=req_weekdays,
+                    now=server_now_casa,
                     require_date=False,
+                    enforce_slot_cutoff=(service_code not in QUOTE_ONLY_SERVICES) and (is_slot_service or has_explicit_time_slot),
+                    strict_unspecified_slot=is_slot_service,
                 )
             except PricingValidationError as exc:
                 raise serializers.ValidationError({exc.field: exc.message})
@@ -1736,12 +1759,14 @@ class PublicDemandeCreateSerializer(serializers.ModelSerializer):
                         start_date=validated_data.get('date_intervention') or fd_dict.get('date') or fd_dict.get('start_date'),
                         scheduling_type=sched_type,
                         fixed_time=fixed_time_val,
+                        scheduling_slot=sched_slot,
+                        preference_horaire=pref_horaire,
                         frequency_per_week=(
                             fd_dict.get('frequency_per_week')
                             if fd_dict.get('frequency_per_week') is not None
                             else fd_dict.get('frequencyPerWeek')
                         ),
-                        weekdays=fd_dict.get('weekdays') if fd_dict.get('weekdays') is not None else fd_dict.get('days'),
+                        weekdays=req_weekdays,
                         products=bool(fd_dict.get('products', False)),
                         cloths=bool(fd_dict.get('cloths', False)),
                         grand_enabled=bool(fd_dict.get('grand_enabled', fd_dict.get('grandEnabled', False))),
@@ -1757,6 +1782,9 @@ class PublicDemandeCreateSerializer(serializers.ModelSerializer):
                         ),
                         grand_months=fd_dict.get('grand_months') or fd_dict.get('grandMonths') or 'recurring',
                         segment=validated_data.get('segment', ''),
+                        now=server_now_casa,
+                        enforce_slot_cutoff=True,
+                        strict_unspecified_slot=is_slot_service,
                     )
                 except PricingValidationError as exc:
                     raise serializers.ValidationError({exc.field: exc.message})

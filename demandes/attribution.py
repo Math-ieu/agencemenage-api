@@ -67,10 +67,17 @@ def classify_source_label(data: dict) -> str:
     ):
         return "Meta Ads"
 
+    if (
+        oppref
+        or (any(k in src for k in ("chatgpt", "openai")) and med in {"cpc", "ppc", "paid", "ads", "cpm", "sponsored", "ai_ads", ""})
+        or src in {"chatgpt_ads", "openai_ads", "chatgpt", "openai"}
+    ):
+        return "ChatGPT Ads"
+
     if (src == "google" and (med == "organic" or not med)) or (not src and not med and bool(GOOGLE_REF_RE.match(ref))):
         return "Google naturel"
 
-    if oppref or src or med or (ref and not _is_own_host(ref)):
+    if src or med or (ref and not _is_own_host(ref)):
         return "Autre"
 
     if landing:

@@ -72,9 +72,20 @@ def resolve_service_code(raw_service: str | None, segment_code: str, formula_cod
         return "post_sinistre_b2b" if segment_code == "b2b" else "post_sinistre_b2c"
     if norm == "menage_bureaux" or "bureaux" in norm:
         return "menage_bureaux"
-    if norm == "gestion_rh" or "gestion rh" in norm or "placement" in norm:
+    if (
+        norm == "gestion_rh"
+        or "gestion rh" in norm
+        or "placement" in norm
+        or "personnel de menage dedie" in norm
+        or "personnel dedie" in norm
+    ):
         return "gestion_rh"
-    if norm == "gestion_360" or "360" in norm:
+    if (
+        norm == "gestion_360"
+        or "360" in norm
+        or "nettoyage cle en main" in norm
+        or "cle en main" in norm
+    ):
         return "gestion_360"
     return "contact_commercial"
 
