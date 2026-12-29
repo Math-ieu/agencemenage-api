@@ -654,18 +654,48 @@ def verify_capi_credentials(*, timeout: int = 10) -> dict:
     """
     Vérifie l'authentification des 3 connecteurs serveur (Google Data Manager, Meta CAPI, OpenAI CAPI)
     SANS JAMAIS envoyer de conversion réelle et SANS JAMAIS exposer de secret :
-    - Google : acquisition d'un jeton OAuth2 via le compte de service (0 appel events:ingest).
-    - Meta : GET lecture seule des métadonnées du Pixel (0 événement envoyé).
-    - OpenAI : POST officiel avec validate_only=True (0 événement enregistré).
+    - Google : acquisition d'un jeton OAuth2 via le compte de service (0 appel events:ingest) + audit routage 13/13 ctId.
+    - Meta : GET lecture seule des métadonnées du Pixel ; si le jeton CAPI moindre privilège (Events Manager)
+      ne dispose pas d'ads_read (#100 Missing Permission sur GET), sonde zéro-événement POST /{pixel_id}/events
+      avec data=[] qui vérifie l'authentification et l'autorisation d'écriture CAPI sans stocker aucun événement.
+    - OpenAI : POST officiel `lead_created` avec validate_only=True (0 événement enregistré).
     """
+    from .outbox import COMMERCIAL_LEAD_SERVICE_CODES
+
     env_name = str(getattr(settings, "TRACKING_ENVIRONMENT", "unknown") or "unknown").strip()
     validate_only = bool(getattr(settings, "TRACKING_CAPI_VALIDATE_ONLY", True))
 
-    # 1. Google Data Manager (OAuth2 token mint only — 0 event)
+    # 1. Google Data Manager (OAuth2 token mint only — 0 event) + routage 13/13
+    action_map = getattr(settings, "GOOGLE_ADS_CONVERSION_ACTION_IDS", None) or {}
+    mapped_valid = {
+        svc: str(action_map.get(svc) or "").strip()
+        for svc in COMMERCIAL_LEAD_SERVICE_CODES
+        if str(action_map.get(svc) or "").strip().isdigit()
+    }
+    missing_services = sorted(svc for svc in COMMERCIAL_LEAD_SERVICE_CODES if svc not in mapped_valid)
+    distinct_action_ids = len(set(mapped_valid.values()))
     google_res: dict = {
         "enabled": bool(getattr(settings, "TRACKING_CAPI_GOOGLE_ENABLED", False)),
         "customer_id_set": bool(str(getattr(settings, "GOOGLE_ADS_CUSTOMER_ID", "") or "").strip()),
         "ok": False,
+        "conversion_routing": {
+            "expected_services_count": len(COMMERCIAL_LEAD_SERVICE_CODES),
+            "mapped_services_count": len(mapped_valid),
+            "distinct_action_ids_count": distinct_action_ids,
+            "missing_services": missing_services,
+            "abonnement_action_id": mapped_valid.get("abonnement") or None,
+            "airbnb_conciergerie_action_id": mapped_valid.get("airbnb_conciergerie") or None,
+            "distinct_abonnement_from_standard": bool(
+                mapped_valid.get("abonnement")
+                and mapped_valid.get("menage_standard")
+                and mapped_valid.get("abonnement") != mapped_valid.get("menage_standard")
+            ),
+            "distinct_conciergerie_from_hote": bool(
+                mapped_valid.get("airbnb_conciergerie")
+                and mapped_valid.get("airbnb_hote")
+                and mapped_valid.get("airbnb_conciergerie") != mapped_valid.get("airbnb_hote")
+            ),
+        },
     }
     try:
         token, err, mode = get_google_data_manager_access_token(force_refresh=True)
@@ -678,7 +708,7 @@ def verify_capi_credentials(*, timeout: int = 10) -> dict:
     except Exception as exc:
         google_res["detail"] = f"exception:{type(exc).__name__}"
 
-    # 2. Meta CAPI (read-only GET on pixel metadata — 0 event)
+    # 2. Meta CAPI (read-only GET metadata, fallback to zero-event POST /{pixel_id}/events data=[] for CAPI-scoped tokens)
     meta_token = str(getattr(settings, "META_CAPI_ACCESS_TOKEN", "") or "").strip()
     meta_pixel = str(getattr(settings, "META_CAPI_PIXEL_ID", "2002890073925127") or "").strip()
     meta_api_ver = str(getattr(settings, "META_CAPI_API_VERSION", "v25.0") or "v25.0").strip()
@@ -704,26 +734,88 @@ def verify_capi_credentials(*, timeout: int = 10) -> dict:
                 "User-Agent": "AgenceMenage-CAPI/1.0 (+https://www.agencemenage.ma)",
             },
         )
+        need_capi_write_probe = False
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 raw = resp.read().decode("utf-8", errors="replace")
                 parsed = json.loads(raw) if raw else {}
                 meta_res["http_status"] = resp.status
+                meta_res["probe_mode"] = "graph_pixel_read"
                 meta_res["ok"] = resp.status == 200 and str(parsed.get("id") or "") == meta_pixel
                 meta_res["pixel_name"] = str(parsed.get("name") or "")[:80]
                 meta_res["detail"] = "Read-only Graph API pixel lookup OK (0 event sent)"
         except urllib.error.HTTPError as exc:
-            err_body = exc.read().decode("utf-8", errors="replace")[:200]
+            err_body = exc.read().decode("utf-8", errors="replace")[:400]
             meta_res["http_status"] = exc.code
+            err_json = {}
             try:
-                err_json = json.loads(err_body).get("error", {})
-                meta_res["detail"] = f"http_{exc.code}: {err_json.get('message', '')[:140]}"
+                err_json = json.loads(err_body).get("error", {}) if err_body else {}
             except Exception:
-                meta_res["detail"] = f"http_{exc.code}"
+                err_json = {}
+            err_code = err_json.get("code")
+            err_msg = str(err_json.get("message") or "")
+            # Un jeton Conversions API généré depuis Events Manager n'a pas ads_read pour GET /{pixel_id},
+            # Meta renvoie HTTP 400 (#100) Missing Permission sur GET mais autorise POST /{pixel_id}/events.
+            if exc.code in (400, 403) and err_code in (100, 200):
+                need_capi_write_probe = True
+            else:
+                meta_res["probe_mode"] = "graph_pixel_read"
+                meta_res["detail"] = f"http_{exc.code}: {sanitize_log_text(err_msg, 140)}" if err_msg else f"http_{exc.code}"
         except Exception as exc:
+            meta_res["probe_mode"] = "graph_pixel_read"
             meta_res["detail"] = f"network_error:{type(exc).__name__}"
 
-    # 3. OpenAI CAPI (official validate_only=True dry-run — 0 conversion stored)
+        if need_capi_write_probe:
+            events_url = f"https://graph.facebook.com/{meta_api_ver}/{meta_pixel}/events"
+            try:
+                ev_status, ev_body, _ = default_http_post_json(
+                    events_url,
+                    {"data": []},
+                    headers={"Authorization": f"Bearer {meta_token}"},
+                    timeout=timeout,
+                )
+                meta_res["http_status"] = ev_status
+                meta_res["probe_mode"] = "capi_events_zero_event_probe"
+                ev_err = ev_body.get("error", {}) if isinstance(ev_body, dict) and isinstance(ev_body.get("error"), dict) else {}
+                ev_code = ev_err.get("code")
+                ev_subcode = ev_err.get("error_subcode")
+                ev_msg = str(ev_err.get("message") or "")
+                ev_msg_low = ev_msg.lower()
+                is_auth_or_perm_error = (
+                    ev_code in (190, 200, 10, 294)
+                    or "missing permission" in ev_msg_low
+                    or "autorisation manquante" in ev_msg_low
+                    or "permissions error" in ev_msg_low
+                    or "access token" in ev_msg_low
+                    or "unsupported post request" in ev_msg_low
+                    or "does not exist" in ev_msg_low
+                )
+                # Sur POST /{pixel_id}/events avec data=[], Meta contrôle d'abord le jeton et l'accès au Pixel :
+                # - Jeton invalide/expiré -> #190 (OAuthException)
+                # - Pixel inaccessible / pas de droit CAPI -> #100 Missing Permission / #200 / Unsupported post request
+                # - Jeton CAPI valide & autorisé sur ce Pixel -> #100 validation du paramètre `data` vide (0 événement créé)
+                if 200 <= ev_status < 300:
+                    meta_res["ok"] = True
+                    meta_res["detail"] = "CAPI events endpoint accepted zero-event probe (0 event stored)"
+                elif ev_status == 400 and ev_code == 100 and not is_auth_or_perm_error:
+                    meta_res["ok"] = True
+                    meta_res["provider_error_code"] = ev_code
+                    if ev_subcode is not None:
+                        meta_res["provider_error_subcode"] = ev_subcode
+                    meta_res["detail"] = (
+                        "CAPI token auth & pixel write scope verified via zero-event probe "
+                        "(GET pixel metadata lacks ads_read as expected for Events Manager CAPI token; "
+                        f"POST /events reached schema validation: {sanitize_log_text(ev_msg, 110)}; 0 event stored)"
+                    )
+                else:
+                    meta_res["ok"] = False
+                    meta_res["provider_error_code"] = ev_code
+                    meta_res["detail"] = f"http_{ev_status}: {sanitize_log_text(ev_msg, 140)}" if ev_msg else f"http_{ev_status}"
+            except Exception as exc:
+                meta_res["probe_mode"] = "capi_events_zero_event_probe"
+                meta_res["detail"] = f"network_error:{type(exc).__name__}"
+
+    # 3. OpenAI CAPI (official validate_only=True dry-run with standard `lead_created` — 0 conversion stored)
     openai_key = str(getattr(settings, "OPENAI_CAPI_SECRET_KEY", "") or "").strip()
     openai_pixel = str(getattr(settings, "OPENAI_CAPI_PIXEL_ID", "GB6MKPUMptKTXWQXG96jFA") or "").strip()
     openai_base = str(getattr(settings, "OPENAI_CAPI_BASE_URL", "https://bzr.openai.com/v1/events")).rstrip("/")
@@ -741,7 +833,7 @@ def verify_capi_credentials(*, timeout: int = 10) -> dict:
             "events": [
                 {
                     "id": f"evt_auth_probe_{int(time.time())}",
-                    "type": "lead",
+                    "type": "lead_created",
                     "timestamp_ms": int(time.time() * 1000),
                     "action_source": "web",
                     "source_url": "https://www.agencemenage.ma/",
@@ -762,11 +854,16 @@ def verify_capi_credentials(*, timeout: int = 10) -> dict:
         openai_res["http_status"] = status_code
         openai_res["ok"] = 200 <= status_code < 300
         if openai_res["ok"]:
-            openai_res["detail"] = "validate_only=True accepted (0 conversion stored)"
+            openai_res["detail"] = "validate_only=True accepted for lead_created (0 conversion stored)"
         else:
             err_msg = ""
             if isinstance(resp_body, dict):
-                err_msg = str(resp_body.get("error") or resp_body.get("message") or resp_body.get("detail") or "")[:140]
+                err_obj = resp_body.get("error")
+                if isinstance(err_obj, dict):
+                    err_msg = str(err_obj.get("message") or err_obj.get("detail") or err_obj)
+                else:
+                    err_msg = str(err_obj or resp_body.get("message") or resp_body.get("detail") or "")
+                err_msg = sanitize_log_text(err_msg, 160)
             openai_res["detail"] = f"http_{status_code}{(': ' + err_msg) if err_msg else ''}"
 
     return {

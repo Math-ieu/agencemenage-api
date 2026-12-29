@@ -59,9 +59,13 @@ class Command(BaseCommand):
         customer_id = str(getattr(settings, "GOOGLE_ADS_CUSTOMER_ID", "") or "").strip()
         action_map = getattr(settings, "GOOGLE_ADS_CONVERSION_ACTION_IDS", None) or {}
         missing_services = [s for s in EXPECTED_COMMERCIAL_SERVICES if not str(action_map.get(s) or "").strip().isdigit()]
+        distinct_ids = {str(action_map.get(s) or "").strip() for s in EXPECTED_COMMERCIAL_SERVICES if str(action_map.get(s) or "").strip().isdigit()}
         bad_secondary = [k for k, v in action_map.items() if str(v).strip() in FORBIDDEN_SERVER_CTIDS]
         self.stdout.write(f"Google Ads Customer ID : {'OK (' + customer_id + ')' if customer_id else 'ABSENT'}")
-        self.stdout.write(f"Google Ads ctId mappés : {len(action_map)}/{len(EXPECTED_COMMERCIAL_SERVICES)} services commerciaux")
+        self.stdout.write(
+            f"Google Ads ctId mappés : {len(EXPECTED_COMMERCIAL_SERVICES) - len(missing_services)}/{len(EXPECTED_COMMERCIAL_SERVICES)} "
+            f"services commerciaux ({len(distinct_ids)} ctId distincts)"
+        )
         if missing_services:
             self.stdout.write(self.style.WARNING(f"  Services manquants : {', '.join(missing_services)}"))
         if bad_secondary:
