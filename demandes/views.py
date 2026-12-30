@@ -221,6 +221,22 @@ class DemandeViewSet(viewsets.ModelViewSet):
 
         demande = serializer.save()
 
+        # AM03 : mise à jour du cycle de vie du droit acquis promotionnel sur abonnement parent
+        if demande.parent_demande is None and demande.frequency == Demande.ABONNEMENT:
+            from .pricing_engine import (
+                activate_subscription_promo_entitlement,
+                revoke_subscription_promo_entitlement,
+            )
+            if demande.statut in (Demande.ANNULE, Demande.RESILIE):
+                revoke_subscription_promo_entitlement(demande, reason=f"demande_{demande.statut}")
+            elif demande.statut != Demande.EN_ATTENTE:
+                fd_cur = demande.formulaire_data if isinstance(demande.formulaire_data, dict) else {}
+                st_next = str(fd_cur.get('statut_mois_prochain') or '').strip().lower()
+                if st_next in ('suspendu', 'stand-by', 'standby', 'résilié', 'resilie'):
+                    revoke_subscription_promo_entitlement(demande, reason=f"status_{st_next}")
+                else:
+                    activate_subscription_promo_entitlement(demande)
+
         # Synchronize client assigned_commercial if not set
         if demande.assigned_to and demande.client and not demande.client.assigned_commercial:
             demande.client.assigned_commercial = demande.assigned_to
@@ -606,6 +622,8 @@ class DemandeViewSet(viewsets.ModelViewSet):
         from .crm_events_v6 import emit_booking_confirmed, emit_subscription_created
         emit_booking_confirmed(demande)
         if demande.frequency == Demande.ABONNEMENT and demande.parent_demande_id is None:
+            from .pricing_engine import activate_subscription_promo_entitlement
+            activate_subscription_promo_entitlement(demande)
             emit_subscription_created(demande)
 
         self._log_action(request.user, 'valider', demande)
@@ -770,6 +788,9 @@ class DemandeViewSet(viewsets.ModelViewSet):
         demande.statut = Demande.ANNULE
         demande.avis_annulation = avis
         demande.save()
+        if demande.frequency == Demande.ABONNEMENT and demande.parent_demande_id is None and cancel_type != 'intervention':
+            from .pricing_engine import revoke_subscription_promo_entitlement
+            revoke_subscription_promo_entitlement(demande, reason="demande_annulee")
         from .crm_events_v6 import emit_booking_cancelled
         emit_booking_cancelled(demande, reason_raw=avis, cancel_type=cancel_type)
         self._log_action(request.user, 'annuler', demande, extra_data={'cancel_type': cancel_type})
@@ -1916,6 +1937,10 @@ class DemandeViewSet(viewsets.ModelViewSet):
             if statut_prochain and statut_prochain != 'tous' and st_prochain.lower() != statut_prochain.lower():
                 continue
 
+            server_v6 = form_data.get('server_pricing_v6') if isinstance(form_data.get('server_pricing_v6'), dict) else {}
+            promo_v6 = server_v6.get('promo') if isinstance(server_v6.get('promo'), dict) else {}
+            promo_ent = form_data.get('promo_entitlement') if isinstance(form_data.get('promo_entitlement'), dict) else {}
+
             results.append({
                 'id': d.id,
                 'demande_id': d.id,
@@ -1938,7 +1963,12 @@ class DemandeViewSet(viewsets.ModelViewSet):
                 'prorated_price': prorated_price,
                 'actual_count': actual_passages,
                 'is_mid_month_start': is_mid_month,
-                'code_promo_used': bool(getattr(d, 'promo_code', None) or form_data.get('promo_code'))
+                'code_promo_used': bool(getattr(d, 'promo_code', None) or form_data.get('promo_code')),
+                'promo_code_code': (d.promo_code.code if getattr(d, 'promo_code', None) else None) or promo_v6.get('code') or form_data.get('promo_code') or None,
+                'promo_entitlement_status': promo_ent.get('status') or None,
+                'promo_preserve_on_renewal': bool(promo_ent.get('preserve_on_renewal', False)),
+                'promo_comparable_total': promo_v6.get('comparable_standard_total'),
+                'promo_real_discount': promo_v6.get('discount_amount'),
             })
 
         return Response(results)
@@ -2150,6 +2180,13 @@ class DemandeViewSet(viewsets.ModelViewSet):
         demande.formulaire_data = form_data
         demande.save()
 
+        if new_statut in ['Suspendu', 'Stand-by', 'Résilié']:
+            from .pricing_engine import revoke_subscription_promo_entitlement
+            revoke_subscription_promo_entitlement(
+                demande,
+                reason=f"abonnements_toggle_{new_statut.lower()}",
+            )
+
         from clients.models import ClientActionLog
         from config.middleware import get_current_user
         if demande.client:
@@ -2175,6 +2212,10 @@ class DemandeViewSet(viewsets.ModelViewSet):
         demande.formulaire_data = form_data
         demande.save()
 
+        if demande.statut != Demande.EN_ATTENTE:
+            from .pricing_engine import activate_subscription_promo_entitlement
+            activate_subscription_promo_entitlement(demande)
+
         from clients.models import ClientActionLog
         from config.middleware import get_current_user
         if demande.client:
@@ -2186,6 +2227,46 @@ class DemandeViewSet(viewsets.ModelViewSet):
             )
 
         return Response({'id': demande.id, 'statut_paiement': Demande.PAYE, 'statut_mois_prochain': 'Actif'})
+
+    @action(detail=True, methods=['get', 'post'], url_path='abonnements/simulate-renewal')
+    def abonnements_simulate_renewal(self, request, pk=None):
+        """
+        Simulation en lecture seule du renouvellement d'un mois cible (ex. 2027-02, 2027-03) — AM03.
+        Ne modifie aucune donnée ni aucun document historique.
+        """
+        from .pricing_engine import PricingValidationError, calculate_subscription_renewal_quote, today_casablanca
+
+        demande = self.get_object()
+        src = request.data if request.method == 'POST' and isinstance(request.data, dict) else request.query_params
+        today_casa = today_casablanca()
+        default_month = (today_casa.month % 12) + 1
+        default_year = today_casa.year + (1 if today_casa.month == 12 else 0)
+        try:
+            year = int(src.get('year') or default_year)
+            month = int(src.get('month') or default_month)
+            if month < 1 or month > 12 or year < 2025 or year > 2100:
+                raise ValueError
+        except (TypeError, ValueError):
+            return Response({'detail': 'Paramètres year/month invalides.'}, status=400)
+
+        as_of_raw = src.get('as_of_date')
+        as_of = None
+        if as_of_raw:
+            try:
+                as_of = datetime.date.fromisoformat(str(as_of_raw)[:10])
+            except ValueError:
+                return Response({'detail': 'Format as_of_date invalide (attendu YYYY-MM-DD).'}, status=400)
+
+        try:
+            result = calculate_subscription_renewal_quote(
+                demande,
+                year,
+                month,
+                as_of_date=as_of,
+            )
+        except PricingValidationError as exc:
+            return Response({'detail': exc.message, 'field': exc.field}, status=400)
+        return Response(result, status=200)
 
 
 class PublicDemandeCreateView(viewsets.GenericViewSet):
@@ -3582,6 +3663,7 @@ class PublicPricingQuoteView(APIView):
                 grand_hours=data.get("grand_hours") if data.get("grand_hours") is not None else data.get("grandHours"),
                 grand_months=data.get("grand_months") or data.get("grandMonths") or "recurring",
                 segment=data.get("segment", ""),
+                enforce_slot_cutoff=not bool(data.get("preview_pricing", False)),
                 strict_unspecified_slot=False,
             )
         except PricingValidationError as exc:
@@ -3606,7 +3688,20 @@ class PublicPricingQuoteView(APIView):
                     {"detail": promo_result["message"], "promo_code": promo_result["message"], "reason_code": promo_result["reason_code"]},
                     status=promo_result["status_code"],
                 )
-            quote = apply_promo_to_v6_quote(quote, promo_result["promo"])
+            try:
+                quote = apply_promo_to_v6_quote(
+                    quote,
+                    promo_result["promo"],
+                    property_type=str(data.get("property_type") or data.get("house") or ""),
+                )
+            except PricingValidationError as exc:
+                err_payload = {
+                    "detail": exc.message,
+                    "field": exc.field,
+                    "reason_code": exc.code or "promo_rule_error",
+                    **exc.extra,
+                }
+                return Response(err_payload, status=status.HTTP_400_BAD_REQUEST)
 
         return Response(quote, status=status.HTTP_200_OK)
 

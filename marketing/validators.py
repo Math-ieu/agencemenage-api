@@ -1,8 +1,16 @@
+from datetime import date
 import unicodedata
 from decimal import Decimal, InvalidOperation
+from zoneinfo import ZoneInfo
 from django.utils import timezone
 
 from .serializers import FORBIDDEN_DEMO_PROMO_CODES, is_forbidden_demo_promo_code
+
+CASABLANCA_TZ = ZoneInfo("Africa/Casablanca")
+
+
+def _today_casablanca() -> date:
+    return timezone.now().astimezone(CASABLANCA_TZ).date()
 
 
 def _normalize_text(value: str) -> str:
@@ -64,6 +72,7 @@ def validate_promo_for_booking(
     booking_mode: str = "",
     order_amount=None,
     client=None,
+    today: date | None = None,
 ) -> dict:
     """
     Validation serveur unique d'un code promo pour l'endpoint de vérification publique
@@ -128,11 +137,11 @@ def validate_promo_for_booking(
     if promo.status != 'active':
         return _fail(400, "inactive", "Ce code promo n'est pas actif.")
 
-    today = timezone.localdate()
-    if promo.valid_from > today:
+    ref_today = today if today is not None else _today_casablanca()
+    if promo.valid_from > ref_today:
         return _fail(400, "not_started", "Ce code promo n'est pas encore valide.")
 
-    if promo.valid_until and promo.valid_until < today:
+    if promo.valid_until and promo.valid_until < ref_today:
         return _fail(400, "expired", "Ce code promo a expiré.")
 
     # Segment check
@@ -246,17 +255,37 @@ def validate_promo_for_booking(
                 "Vous avez déjà utilisé ce code promo.",
             )
 
+    rules = promo.pricing_rules if isinstance(promo.pricing_rules, dict) else {}
+    min_passages = (
+        int(promo.min_passages_per_month)
+        if promo.min_passages_per_month is not None
+        else (
+            int(rules.get("min_start_passages"))
+            if rules.get("min_start_passages") is not None
+            else None
+        )
+    )
+    preserve_renewal = bool(promo.preserve_on_renewal or rules.get("preserve_on_renewal"))
+
     payload = {
         "valid": True,
         "id": promo.id,
         "code": promo.code,
         "name": promo.name,
+        "version": int(promo.version or 1),
         "reduction": float(promo.reduction),
         "reduction_type": promo.reduction_type,
         "promo_type": promo.promo_type,
         "plafond_reduction": float(promo.plafond_reduction) if promo.plafond_reduction is not None else None,
         "minimum_commande": float(promo.minimum_commande) if promo.minimum_commande is not None else None,
         "cumulable": bool(promo.cumulable),
+        "preserve_on_renewal": preserve_renewal,
+        "min_passages_per_month": min_passages,
+        "pricing_rules": rules,
+        "villes": promo.villes if isinstance(promo.villes, list) else [],
+        "modes_reservation": promo.modes_reservation if isinstance(promo.modes_reservation, list) else [],
+        "valid_from": promo.valid_from.isoformat() if promo.valid_from else None,
+        "valid_until": promo.valid_until.isoformat() if promo.valid_until else None,
         "applies_to_transport": False,
         "message": "Code promo valide !",
     }

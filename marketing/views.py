@@ -5,9 +5,32 @@ from .serializers import PromoCodeSerializer, CommercialGestureSerializer, Campa
 
 class PromoCodeViewSet(viewsets.ModelViewSet):
     from accounts.permissions import RoleBasedPermission
+    from rest_framework.decorators import action
     queryset = PromoCode.objects.all().order_by('-created_at')
     serializer_class = PromoCodeSerializer
     permission_classes = [IsAuthenticated, RoleBasedPermission]
+
+    @action(detail=False, methods=['get'], url_path='presets/am2027')
+    def preset_am2027(self, request):
+        from .promo_presets import build_am2027_default_pricing_rules
+        return Response({
+            "name": "Campagne Nouvel An 2027 — Abonnement Ménage Standard",
+            "code": "AM2027",
+            "promo_type": "simple",
+            "reduction": 23,
+            "reduction_type": "pourcentage",
+            "segment": "particulier",
+            "customer_status": "Tous les clients",
+            "services": ["Ménage Standard"],
+            "villes": ["Casablanca", "Rabat", "Marrakech"],
+            "modes_reservation": ["abonnement"],
+            "valid_from": "2026-12-25",
+            "valid_until": "2027-01-31",
+            "cumulable": False,
+            "preserve_on_renewal": True,
+            "min_passages_per_month": 2,
+            "pricing_rules": build_am2027_default_pricing_rules(),
+        })
 
 class CommercialGestureViewSet(viewsets.ModelViewSet):
     from accounts.permissions import RoleBasedPermission

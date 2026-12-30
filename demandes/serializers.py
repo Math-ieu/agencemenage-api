@@ -1657,6 +1657,7 @@ class PublicDemandeCreateSerializer(serializers.ModelSerializer):
                 SLOT_BOOKING_SERVICES,
                 PricingValidationError,
                 apply_promo_to_v6_quote,
+                build_subscription_promo_entitlement,
                 calculate_v6_pricing,
                 now_casablanca,
                 resolve_service_code,
@@ -1721,14 +1722,35 @@ class PublicDemandeCreateSerializer(serializers.ModelSerializer):
                 validated_data['is_devis'] = True
                 validated_data['prix'] = None
 
+            v6_people = next(
+                (
+                    fd_dict.get(k)
+                    for k in ('people', 'cleaners', 'nb_intervenantes', 'nb_intervenants', 'nb_personnel', 'numberOfPeople')
+                    if fd_dict.get(k) is not None
+                ),
+                None,
+            )
+            v6_hours = next(
+                (
+                    fd_dict.get(k)
+                    for k in ('hours', 'duration', 'duree', 'nb_heures', 'heures')
+                    if fd_dict.get(k) is not None
+                ),
+                None,
+            )
+            v6_weekdays = (
+                req_weekdays
+                if req_weekdays is not None
+                else fd_dict.get('jours_semaine')
+            )
+            v6_sched_slot = sched_slot or fd_dict.get('creneau') or ''
+
             has_v6_config = (
                 service_code in ('menage_standard', 'grand_menage', 'menage_bureaux')
                 and (
                     fd_dict.get('pricing_engine') == 'v6_rc3'
-                    or (
-                        (fd_dict.get('people') is not None or fd_dict.get('cleaners') is not None)
-                        and (fd_dict.get('hours') is not None or fd_dict.get('duration') is not None)
-                    )
+                    or (v6_people is not None and v6_hours is not None)
+                    or promo_input is not None
                 )
             )
 
@@ -1751,24 +1773,24 @@ class PublicDemandeCreateSerializer(serializers.ModelSerializer):
                 try:
                     server_quote = calculate_v6_pricing(
                         service=validated_data.get('service', ''),
-                        mode='subscription' if is_sub_req else (fd_dict.get('mode') or 'once'),
+                        mode='subscription' if is_sub_req else (fd_dict.get('mode') or fd_dict.get('mode_reservation') or 'once'),
                         city=booking_city_v6,
                         zone_id=booking_zone_v6,
-                        people=fd_dict.get('people') if fd_dict.get('people') is not None else fd_dict.get('cleaners'),
-                        hours=fd_dict.get('hours') if fd_dict.get('hours') is not None else fd_dict.get('duration'),
-                        start_date=validated_data.get('date_intervention') or fd_dict.get('date') or fd_dict.get('start_date'),
+                        people=v6_people,
+                        hours=v6_hours,
+                        start_date=validated_data.get('date_intervention') or fd_dict.get('date') or fd_dict.get('start_date') or fd_dict.get('date_debut'),
                         scheduling_type=sched_type,
                         fixed_time=fixed_time_val,
-                        scheduling_slot=sched_slot,
+                        scheduling_slot=v6_sched_slot,
                         preference_horaire=pref_horaire,
                         frequency_per_week=(
                             fd_dict.get('frequency_per_week')
                             if fd_dict.get('frequency_per_week') is not None
                             else fd_dict.get('frequencyPerWeek')
                         ),
-                        weekdays=req_weekdays,
-                        products=bool(fd_dict.get('products', False)),
-                        cloths=bool(fd_dict.get('cloths', False)),
+                        weekdays=v6_weekdays,
+                        products=bool(fd_dict.get('products', fd_dict.get('avec_produits', False))),
+                        cloths=bool(fd_dict.get('cloths', fd_dict.get('avec_equipements', False))),
                         grand_enabled=bool(fd_dict.get('grand_enabled', fd_dict.get('grandEnabled', False))),
                         grand_people=(
                             fd_dict.get('grand_people')
@@ -1827,7 +1849,23 @@ class PublicDemandeCreateSerializer(serializers.ModelSerializer):
 
             if server_quote is not None:
                 if resolved_promo is not None:
-                    server_quote = apply_promo_to_v6_quote(server_quote, resolved_promo)
+                    try:
+                        server_quote = apply_promo_to_v6_quote(
+                            server_quote,
+                            resolved_promo,
+                            property_type=str(fd_dict.get('property_type') or fd_dict.get('house') or ''),
+                            today=server_now_casa.date(),
+                        )
+                    except PricingValidationError as exc:
+                        raise serializers.ValidationError({exc.field: exc.message})
+
+                    if server_quote.get('mode') == 'subscription':
+                        entitlement = build_subscription_promo_entitlement(
+                            resolved_promo,
+                            subscribed_at=server_now_casa,
+                        )
+                        if entitlement is not None:
+                            fd_dict['promo_entitlement'] = entitlement
 
                 submitted_prix = validated_data.get('prix')
                 expected_total = server_quote.get('total')

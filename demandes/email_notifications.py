@@ -457,15 +457,24 @@ def _render_server_pricing_section(demande, quote: dict, fd: dict) -> str:
 
     promo = quote.get("promo") if isinstance(quote.get("promo"), dict) else None
     if promo:
-        rows.append((
-            "Code promo appliqué",
-            (
-                f"<strong>{_esc(promo.get('code'))}</strong> : "
-                f"-{_esc(_format_money(promo.get('discount_amount'), currency))} "
-                f"(avant remise : {_esc(_format_money(promo.get('total_before_promo'), currency))})"
-            ),
-            True,
-        ))
+        comp_total = promo.get("comparable_standard_total") or promo.get("total_before_promo")
+        disc_amt = promo.get("discount_amount") or 0
+        pkg_lbl = promo.get("package_label")
+        rule_detail = f" — {_esc(pkg_lbl)}" if pkg_lbl else ""
+        if promo.get("applied_rule") == "standard_subscription_more_favorable":
+            promo_txt = (
+                f"<strong>{_esc(promo.get('code'))}</strong> : tarif abonnement habituel conservé "
+                f"(déjà plus avantageux, 0 DH de cumul)"
+            )
+        else:
+            promo_txt = (
+                f"<strong>{_esc(promo.get('code'))}</strong>{rule_detail} : "
+                f"-{_esc(_format_money(disc_amt, currency))} "
+                f"(tarif habituel comparable : {_esc(_format_money(comp_total, currency))})"
+            )
+        if promo.get("transport_included_in_package"):
+            promo_txt += f" · déplacement inclus ({_esc(_format_money(promo.get('transport_included_in_package'), currency))})"
+        rows.append(("Code promo appliqué", promo_txt, True))
 
     grand_info = quote.get("grand") if isinstance(quote.get("grand"), dict) else None
     if grand_info and grand_info.get("enabled"):

@@ -53,6 +53,68 @@ class PromoCodeSerializer(serializers.ModelSerializer):
             )
         return value
 
+    def validate_min_passages_per_month(self, value):
+        if value is not None and value < 1:
+            raise serializers.ValidationError(
+                "Le nombre minimum de passages au démarrage doit être au moins égal à 1."
+            )
+        return value
+
+    def validate_pricing_rules(self, value):
+        if value is None or value == "":
+            return {}
+        if not isinstance(value, dict):
+            raise serializers.ValidationError("Le champ pricing_rules doit être un objet JSON.")
+        if not value:
+            return {}
+
+        strategy = str(value.get("strategy") or "standard").strip()
+        allowed_strategies = {"standard", "best_of_fixed_or_percent"}
+        if strategy not in allowed_strategies:
+            raise serializers.ValidationError(
+                f"Stratégie promotionnelle inconnue : {strategy}."
+            )
+
+        rounding_step = value.get("rounding_step")
+        if rounding_step is not None:
+            try:
+                step_val = int(rounding_step)
+                if step_val < 1 or step_val > 100:
+                    raise ValueError
+            except (TypeError, ValueError):
+                raise serializers.ValidationError(
+                    "Le pas d'arrondi (rounding_step) doit être un entier entre 1 et 100."
+                )
+
+        fixed_packages = value.get("fixed_packages")
+        if fixed_packages is not None:
+            if not isinstance(fixed_packages, list):
+                raise serializers.ValidationError("fixed_packages doit être une liste.")
+            for idx, pkg in enumerate(fixed_packages):
+                if not isinstance(pkg, dict):
+                    raise serializers.ValidationError(f"Forfait fixe #{idx + 1} invalide.")
+                for num_key in (
+                    "frequency_per_week",
+                    "people",
+                    "hours",
+                    "base_passages",
+                    "fixed_price_4",
+                    "extra_standard_passage_price",
+                ):
+                    raw_num = pkg.get(num_key)
+                    if raw_num is None or isinstance(raw_num, bool):
+                        raise serializers.ValidationError(
+                            f"Forfait fixe #{idx + 1} : le champ '{num_key}' est requis."
+                        )
+                    try:
+                        if float(raw_num) < 0:
+                            raise ValueError
+                    except (TypeError, ValueError):
+                        raise serializers.ValidationError(
+                            f"Forfait fixe #{idx + 1} : '{num_key}' doit être un nombre positif."
+                        )
+        return value
+
     def validate(self, attrs):
         code = attrs.get("code", getattr(self.instance, "code", ""))
         cleaned_code = (code or "").strip()
@@ -62,6 +124,12 @@ class PromoCodeSerializer(serializers.ModelSerializer):
                     "Ce code ne peut pas être enregistré : les codes d'essai "
                     "commençant par DEMO ne sont pas autorisés."
                 )
+            })
+        valid_from = attrs.get("valid_from", getattr(self.instance, "valid_from", None))
+        valid_until = attrs.get("valid_until", getattr(self.instance, "valid_until", None))
+        if valid_from and valid_until and valid_until < valid_from:
+            raise serializers.ValidationError({
+                "valid_until": "La date de fin doit être postérieure ou égale à la date de début."
             })
         return attrs
 

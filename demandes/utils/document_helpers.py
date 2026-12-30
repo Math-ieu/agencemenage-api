@@ -153,7 +153,25 @@ def generate_demande_document(demande, doc_type, user=None, month_index=None):
         reduction_label = raw_reduction_label
 
         # Fallback si pas de données spécifiques au mois (Mois 1 à l'initialisation)
-        if not mois_facturation and not validated_facture and m_idx == 1:
+        # Priorité au devis serveur V6 (`server_pricing_v6`) pour garantir égalité site / API / devis / factures (AM02)
+        server_v6 = form_data.get('server_pricing_v6') if isinstance(form_data.get('server_pricing_v6'), dict) else {}
+        promo_v6 = server_v6.get('promo') if isinstance(server_v6.get('promo'), dict) else {}
+        if not mois_facturation and not validated_facture and m_idx == 1 and server_v6.get('total') is not None:
+            comp_total_v6 = promo_v6.get('comparable_standard_total') or server_v6.get('comparable_standard_total') or server_v6.get('total_before_promo')
+            disc_v6 = promo_v6.get('discount_amount')
+            if comp_total_v6 is not None and disc_v6 is not None and float(disc_v6) > 0:
+                montant_service = float(comp_total_v6)
+                remise_dh = float(disc_v6)
+                has_explicit_remise = True
+                code_lbl = promo_v6.get('code') or ''
+                pkg_lbl = promo_v6.get('package_label') or ''
+                reduction_label = f"{code_lbl} ({pkg_lbl})" if (code_lbl and pkg_lbl) else (f"Promo {code_lbl}" if code_lbl else f"-{remise_dh:.0f} MAD")
+            else:
+                montant_service = float(server_v6.get('total'))
+                has_explicit_remise = True
+                remise_dh = 0.0
+                remise_pct = 0.0
+        elif not mois_facturation and not validated_facture and m_idx == 1:
             nb_passages = form_data.get('nombre_passages')
             prix_unitaire = form_data.get('prix_unitaire')
             if form_data.get('montant_service') is not None:

@@ -80,6 +80,24 @@ class PromoCode(models.Model):
         verbose_name="Plafond de réduction (MAD)",
     )
     cumulable = models.BooleanField(default=False, verbose_name="Cumulable")
+    preserve_on_renewal = models.BooleanField(
+        default=False,
+        verbose_name="Maintenir l'avantage au renouvellement",
+    )
+    min_passages_per_month = models.PositiveSmallIntegerField(
+        null=True,
+        blank=True,
+        verbose_name="Minimum de passages au démarrage",
+    )
+    pricing_rules = models.JSONField(
+        default=dict,
+        blank=True,
+        verbose_name="Règles tarifaires avancées (forfaits fixes, arrondi, comparatif)",
+    )
+    version = models.PositiveIntegerField(
+        default=1,
+        verbose_name="Version de la règle promotionnelle",
+    )
     message_promotionnel = models.TextField(blank=True)
     uses = models.IntegerField(default=0)
     limit_uses = models.IntegerField(null=True, blank=True)
@@ -88,6 +106,64 @@ class PromoCode(models.Model):
     archived = models.BooleanField(default=False)
     broadcasted = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
+
+    def save(self, *args, **kwargs):
+        # Incrémenter automatiquement la version si les règles tarifaires changent sur un code existant
+        if self.pk:
+            prev = PromoCode.objects.filter(pk=self.pk).values(
+                'reduction',
+                'reduction_type',
+                'plafond_reduction',
+                'cumulable',
+                'preserve_on_renewal',
+                'min_passages_per_month',
+                'pricing_rules',
+                'version',
+            ).first()
+            if prev:
+                changed = (
+                    prev['reduction'] != self.reduction
+                    or prev['reduction_type'] != self.reduction_type
+                    or prev['plafond_reduction'] != self.plafond_reduction
+                    or prev['cumulable'] != self.cumulable
+                    or prev['preserve_on_renewal'] != self.preserve_on_renewal
+                    or prev['min_passages_per_month'] != self.min_passages_per_month
+                    or (prev['pricing_rules'] or {}) != (self.pricing_rules or {})
+                )
+                if changed:
+                    self.version = int(prev.get('version') or 1) + 1
+        super().save(*args, **kwargs)
+
+    def build_rule_snapshot(self) -> dict:
+        """Retourne un instantané versionné immuable de la règle applicable (droit acquis AM03)."""
+        import copy
+        return {
+            "promo_id": self.pk,
+            "code": self.code,
+            "name": self.name,
+            "version": int(self.version or 1),
+            "reduction": float(self.reduction),
+            "reduction_type": self.reduction_type,
+            "plafond_reduction": float(self.plafond_reduction) if self.plafond_reduction is not None else None,
+            "minimum_commande": float(self.minimum_commande) if self.minimum_commande is not None else None,
+            "cumulable": bool(self.cumulable),
+            "preserve_on_renewal": bool(
+                self.preserve_on_renewal
+                or (isinstance(self.pricing_rules, dict) and self.pricing_rules.get("preserve_on_renewal"))
+            ),
+            "min_passages_per_month": (
+                int(self.min_passages_per_month)
+                if self.min_passages_per_month is not None
+                else (
+                    int(self.pricing_rules.get("min_start_passages"))
+                    if isinstance(self.pricing_rules, dict) and self.pricing_rules.get("min_start_passages") is not None
+                    else None
+                )
+            ),
+            "valid_from": self.valid_from.isoformat() if self.valid_from else None,
+            "valid_until": self.valid_until.isoformat() if self.valid_until else None,
+            "pricing_rules": copy.deepcopy(self.pricing_rules) if isinstance(self.pricing_rules, dict) else {},
+        }
 
     def matches_client(self, client) -> bool:
         """

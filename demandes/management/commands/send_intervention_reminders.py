@@ -230,11 +230,46 @@ class Command(BaseCommand):
                     planning.save()
                     
                     # 1. Update the price of the parent demand
+                    # Pour les abonnements V6 (dont AM2027), recalculer le mois renouvelé selon son calendrier réel
+                    # en préservant automatiquement le droit acquis si l'abonnement est resté actif sans interruption (AM03).
                     max_month = next_month_index
                     prev_max_month = max_month - 1 if max_month > 1 else 1
-                    
-                    original_monthly_price = float(demande.prix) / prev_max_month if demande.prix else 0.0
-                    new_prix = original_monthly_price * max_month
+                    renewal_quote = None
+                    if isinstance(demande.formulaire_data, dict) and isinstance(demande.formulaire_data.get('server_pricing_v6'), dict):
+                        try:
+                            from demandes.pricing_engine import calculate_subscription_renewal_quote
+                            renewal_quote = calculate_subscription_renewal_quote(
+                                demande,
+                                new_start_date.year,
+                                new_start_date.month,
+                                as_of_date=today,
+                            )
+                        except Exception:
+                            renewal_quote = None
+
+                    if renewal_quote and renewal_quote.get('total') is not None:
+                        original_monthly_price = float(renewal_quote['total'])
+                        new_prix = round(float(demande.prix or 0.0) + original_monthly_price, 2)
+                        mois_data = demande.formulaire_data.setdefault('mois_data', {})
+                        mois_data[f"mois{next_month_index}"] = {
+                            "facturation": {
+                                "nombre_passages": renewal_quote.get("count"),
+                                "montant_service": renewal_quote.get("comparable_standard_total"),
+                                "remise_dh": renewal_quote.get("real_discount_amount"),
+                                "reduction_label": (
+                                    f"{renewal_quote.get('promo_code')} (droit acquis)"
+                                    if renewal_quote.get("entitlement_applied") and renewal_quote.get("real_discount_amount")
+                                    else None
+                                ),
+                                "montant": original_monthly_price,
+                                "montant_ttc": original_monthly_price,
+                                "date_debut": new_start_date.isoformat(),
+                            },
+                            "renewal_quote_v6": renewal_quote,
+                        }
+                    else:
+                        original_monthly_price = float(demande.prix) / prev_max_month if demande.prix else 0.0
+                        new_prix = original_monthly_price * max_month
                     
                     demande.prix = new_prix
                     if isinstance(demande.formulaire_data, dict):
