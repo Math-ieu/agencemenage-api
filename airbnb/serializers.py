@@ -189,11 +189,13 @@ class BienDetailSerializer(serializers.ModelSerializer):
 
     def get_total_biens_client(self, obj):
         if obj.client:
-            return obj.client.biens_airbnb.filter(is_active=True).count()
+            return obj.client.biens_airbnb.filter(is_active=True, statut_activation='actif').count()
         return 0
 
     def get_is_seuil_conciergerie(self, obj):
-        return self.get_total_biens_client(obj) >= 3
+        from .services.pricing_engine import get_airbnb_config
+        seuil = get_airbnb_config().seuil_biens_conciergerie or 3
+        return self.get_total_biens_client(obj) >= seuil
 
     def validate_photo_principale(self, value):
         if isinstance(value, UploadedFile):
@@ -225,26 +227,35 @@ class BienDetailSerializer(serializers.ModelSerializer):
 
         ville = attrs.get('ville', getattr(self.instance, 'ville', 'Casablanca'))
         services = attrs.get('services_souscrits', getattr(self.instance, 'services_souscrits', ['menage']))
+        from .services.pricing_engine import (
+            get_airbnb_config,
+            _norm_text,
+            is_marrakech_city,
+            is_no_linen_or_reassort_city,
+            _lookup_site_zone_fee,
+        )
 
-        if ville and ville.strip().lower() == 'rabat':
-            if isinstance(services, list) and any(str(s).strip().lower() in ('linge', 'ramassage') for s in services):
+        if ville and is_no_linen_or_reassort_city(ville):
+            city_label = 'Rabat' if _norm_text(ville) == 'rabat' else 'Marrakech'
+            if isinstance(services, list) and any(_norm_text(s) in ('linge', 'ramassage', 'reassort') for s in services):
                 raise serializers.ValidationError({
                     'services_souscrits': (
-                        "Règle Rabat : le module linge et le ramassage ne sont pas "
-                        "disponibles à Rabat (ménage uniquement)."
+                        f"Règle {city_label} : le service linge, le ramassage et les packs réassort "
+                        f"ne sont pas disponibles à {city_label} (Casablanca uniquement)."
                     )
                 })
             if not self.instance and 'services_souscrits' not in attrs:
                 attrs['services_souscrits'] = ['menage']
 
-        # Détection automatique de la zone éloignée (ex: Bouskoura, Dar Bouazza)
+        # Détection automatique de la zone éloignée (Casablanca & Rabat uniquement ; Marrakech inclus dans la grille)
         quartier = attrs.get('quartier', getattr(self.instance, 'quartier', ''))
         current_zone = attrs.get('zone_eloignee', getattr(self.instance, 'zone_eloignee', False))
-        if quartier and not current_zone:
-            from .services.pricing_engine import get_airbnb_config, _norm_text
+        if is_marrakech_city(ville):
+            attrs['zone_eloignee'] = False
+        elif quartier and not current_zone:
             q_norm = _norm_text(quartier)
             zones = [_norm_text(z) for z in (get_airbnb_config().zones_eloignees_list or []) if z]
-            if q_norm and any(z in q_norm for z in zones):
+            if (q_norm and any(z in q_norm for z in zones)) or _lookup_site_zone_fee(ville, quartier) == 50:
                 attrs['zone_eloignee'] = True
 
         return attrs
@@ -570,9 +581,10 @@ class CommandeAirbnbDetailSerializer(serializers.ModelSerializer):
         return {'facturable': ok, 'blockers': reasons}
 
     def validate(self, attrs):
+        from .services.pricing_engine import is_no_linen_or_reassort_city
         bien = attrs.get('bien') or getattr(self.instance, 'bien', None)
         initial_data = getattr(self, 'initial_data', None) or {}
-        if bien and not self.instance and (bien.ville or '').strip().lower() == 'rabat':
+        if bien and not self.instance and is_no_linen_or_reassort_city(bien.ville):
             if 'nature_linge' not in initial_data and not attrs.get('nature_linge'):
                 attrs['nature_linge'] = 'sans_linge'
             elif 'nature_linge' not in initial_data and attrs.get('nature_linge') == 'depot_ramassage':
@@ -580,13 +592,18 @@ class CommandeAirbnbDetailSerializer(serializers.ModelSerializer):
         nature_linge = attrs.get('nature_linge', getattr(self.instance, 'nature_linge', 'depot_ramassage'))
         options = attrs.get('options', getattr(self.instance, 'options', []))
 
-        # Respecter Rabat : ménage uniquement
+        # Respecter règles géographiques V6 RC4 (Rabat & Marrakech : sans linge ni réassort)
         if bien:
+            explicit_ramassage_specifique = bool(initial_data.get('ramassage_specifique')) or any(
+                (o.get('code') if isinstance(o, dict) else o) == 'ramassage_specifique'
+                for o in (options or [])
+            )
             try:
                 validate_rabat_rules(
                     bien=bien,
                     nature_linge=nature_linge,
-                    ramassage_specifique=(nature_linge == 'ramassage_seul'),
+                    ramassage_specifique=explicit_ramassage_specifique,
+                    options=options,
                 )
             except Exception as exc:
                 raise serializers.ValidationError({'nature_linge': str(exc)})

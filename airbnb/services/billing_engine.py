@@ -834,6 +834,13 @@ def _recalculate_facture_from_lignes(facture: Facture, user=None):
         facture.statut = Facture.EN_ATTENTE
     facture.save(update_fields=['montant_total', 'statut'])
 
+    # B-09 : Régénérer immédiatement le PDF stocké pour refléter les gestes/réductions
+    try:
+        from .pdf_service import generate_and_save_facture_pdf
+        generate_and_save_facture_pdf(facture)
+    except Exception:
+        pass
+
     if facture.statut == Facture.PAYE and facture.client:
         res = check_and_lift_client_suspension(facture.client, user=user)
         if res.get('lifted'):

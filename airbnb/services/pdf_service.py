@@ -208,7 +208,13 @@ def generate_fiche_mission_pdf(commande, hide_intervenantes: bool = False) -> by
     ]
     story.append(_section_table("4. CONSIGNES, PHOTOS & PROCÉDURES", bloc4_lines))
     story.append(Spacer(1, 4 * mm))
-    story.append(p("Document strictement opérationnel — AGENCE MENAGE SARL AU (Siège : 96, bd d'Anfa, Casablanca · contact@agencemenage.ma).", s_small))
+    story.append(
+        p(
+            f"Document strictement opérationnel — {AGENCY_INFO['name']} "
+            f"({AGENCY_INFO['address_line1']} · {AGENCY_INFO['email']}).",
+            s_small,
+        )
+    )
 
     doc.build(story)
     buf.seek(0)
@@ -258,7 +264,7 @@ def generate_facture_airbnb_pdf(facture) -> bytes:
     left_hdr = [logo] if logo else [p_html(f"<b>{AGENCY_INFO['name']}</b>", s_bold)]
     left_hdr += [
         Spacer(1, 2 * mm),
-        p_html(f"<b>{AGENCY_INFO['name']} SARL</b>", s_bold),
+        p_html(f"<b>{AGENCY_INFO['name']}</b>", s_bold),
         p_html(AGENCY_INFO['address_line1'], s_norm),
         p_html(AGENCY_INFO['address_line2'], s_norm),
     ]
@@ -303,7 +309,24 @@ def generate_facture_airbnb_pdf(facture) -> bytes:
          p_html("<b>Statut :</b>", s_bold), p_html(escape(facture.get_statut_display()), s_norm)],
     ], colWidths=[col_w * 0.16, col_w * 0.34, col_w * 0.16, col_w * 0.34])
 
-    rows = [[p_html("<b>Désignation</b>", s_hdr_l), p_html("<b>Type</b>", s_hdr_l), p_html("<b>Montant (MAD)</b>", s_hdr_r)]]
+    cfg = get_airbnb_config()
+    is_b2b_ht = bool(
+        client
+        and (
+            getattr(client, 'eligible_conciergerie', False)
+            or getattr(client, 'type_client_airbnb', '') == 'conciergerie'
+            or getattr(client, 'segment', '') == 'entreprise'
+        )
+    )
+    tva_active = bool(is_b2b_ht and getattr(cfg, 'tva_active_conciergerie', False))
+    tva_taux = float(getattr(cfg, 'tva_taux', 20) or 0) if tva_active else 0.0
+    unit_label = "MAD HT" if (is_b2b_ht and not tva_active) else "MAD"
+
+    rows = [[
+        p_html("<b>Désignation</b>", s_hdr_l),
+        p_html("<b>Type</b>", s_hdr_l),
+        p_html(f"<b>Montant ({'MAD HT' if is_b2b_ht else 'MAD'})</b>", s_hdr_r),
+    ]]
     lignes = list(facture.lignes_airbnb.all())
     if lignes:
         for ligne in lignes:
@@ -313,18 +336,28 @@ def generate_facture_airbnb_pdf(facture) -> bytes:
             rows.append([
                 p_html(f"{escape(ligne.designation)}{motif_txt}", s_norm),
                 p_html(escape(ligne.get_type_ligne_display()), s_norm),
-                p_html(f"{fmt(amt)} MAD", amt_style),
+                p_html(f"{fmt(amt)} {unit_label}", amt_style),
             ])
     else:
         rows.append([
             p_html(f"Prestations Airbnb ({escape(periode_str)})", s_norm),
             p_html("Prestation", s_norm),
-            p_html(f"{fmt(facture.montant_total)} MAD", s_right),
+            p_html(f"{fmt(facture.montant_total)} {unit_label}", s_right),
         ])
 
-    rows.append([p_html("", s_norm), p_html("<b>Total Facturé :</b>", s_right), p_html(f"<b>{fmt(facture.montant_total)} MAD</b>", s_right)])
-    rows.append([p_html("", s_norm), p_html("Déjà payé :", s_right), p_html(f"{fmt(facture.montant_paye)} MAD", s_right)])
-    rows.append([p_html("", s_norm), p_html("RESTE À PAYER :", s_ttc_l), p_html(f"<b>{fmt(facture.reste_a_payer)} MAD</b>", s_ttc_v)])
+    if tva_active and tva_taux > 0:
+        total_ttc_val = float(facture.montant_total or 0)
+        total_ht_val = round(total_ttc_val / (1.0 + tva_taux / 100.0), 2)
+        tva_val = round(total_ttc_val - total_ht_val, 2)
+        rows.append([p_html("", s_norm), p_html("<b>Total HT :</b>", s_right), p_html(f"<b>{fmt(total_ht_val)} MAD</b>", s_right)])
+        rows.append([p_html("", s_norm), p_html(f"TVA ({int(round(tva_taux))}%) :", s_right), p_html(f"{fmt(tva_val)} MAD", s_right)])
+        rows.append([p_html("", s_norm), p_html("<b>Total Facturé (TTC) :</b>", s_right), p_html(f"<b>{fmt(total_ttc_val)} MAD</b>", s_right)])
+    elif is_b2b_ht:
+        rows.append([p_html("", s_norm), p_html("<b>Total Facturé HT :</b>", s_right), p_html(f"<b>{fmt(facture.montant_total)} MAD HT</b>", s_right)])
+    else:
+        rows.append([p_html("", s_norm), p_html("<b>Total Facturé :</b>", s_right), p_html(f"<b>{fmt(facture.montant_total)} MAD</b>", s_right)])
+    rows.append([p_html("", s_norm), p_html("Déjà payé :", s_right), p_html(f"{fmt(facture.montant_paye)} {unit_label}", s_right)])
+    rows.append([p_html("", s_norm), p_html("RESTE À PAYER :", s_ttc_l), p_html(f"<b>{fmt(facture.reste_a_payer)} {unit_label}</b>", s_ttc_v)])
 
     ttc_row = len(rows) - 1
     items_end = max(1, len(lignes))
@@ -353,7 +386,7 @@ def generate_facture_airbnb_pdf(facture) -> bytes:
     pay_tbl.setStyle(TableStyle([('VALIGN', (0, 0), (-1, -1), 'BOTTOM'), ('ALIGN', (1, 0), (1, 0), 'CENTER')]))
 
     footer = p_html(
-        f"<b>{AGENCY_INFO['name']} SARL</b> — {AGENCY_INFO['bureau_casa']}<br/>"
+        f"<b>{AGENCY_INFO['name']}</b> — {AGENCY_INFO['bureau_casa']}<br/>"
         f"RC : {AGENCY_INFO['rc']} · Patente : {AGENCY_INFO['patente']} · IF : {AGENCY_INFO['if_']} · ICE : {AGENCY_INFO['ice']}",
         s_footer,
     )
@@ -388,10 +421,11 @@ def generate_and_save_facture_pdf(facture) -> bytes:
     return pdf_bytes
 
 
-def save_fiche_mission_pdf(commande, hide_intervenantes: bool = False) -> str:
+def save_fiche_mission_pdf(commande, hide_intervenantes: bool = False, update_commande: bool = True) -> str:
     """Génère la Fiche de Mission PDF sans montant, l'enregistre via default_storage et met à jour fiche_mission_pdf_url."""
     pdf_bytes = generate_fiche_mission_pdf(commande, hide_intervenantes=hide_intervenantes)
-    storage_path = f"airbnb/fiches_mission/{commande.numero}_{uuid.uuid4().hex[:8]}.pdf"
+    suffix = "_runner" if hide_intervenantes else ""
+    storage_path = f"airbnb/fiches_mission/{commande.numero}{suffix}_{uuid.uuid4().hex[:8]}.pdf"
     saved_name = default_storage.save(storage_path, ContentFile(pdf_bytes))
     media_prefix = getattr(settings, 'MEDIA_URL', '/api/media/').rstrip('/')
     api_base = str(getattr(settings, 'API_BASE_URL', '') or '').rstrip('/')
@@ -405,6 +439,7 @@ def save_fiche_mission_pdf(commande, hide_intervenantes: bool = False) -> str:
     ).rstrip('/')
     relative_url = f"{media_prefix}/{saved_name.lstrip('/')}"
     pdf_url = f"{public_base}{relative_url}" if public_base else relative_url
-    commande.fiche_mission_pdf_url = pdf_url
-    commande.save(update_fields=['fiche_mission_pdf_url', 'updated_at'])
+    if update_commande and not hide_intervenantes:
+        commande.fiche_mission_pdf_url = pdf_url
+        commande.save(update_fields=['fiche_mission_pdf_url', 'updated_at'])
     return pdf_url

@@ -224,9 +224,12 @@ def notify_affectation_mission(commande, modified_after_dispatch: bool = False):
 
     if modified_after_dispatch or commande.fiche_envoyee_le:
         pdf_url = commande.fiche_mission_pdf_url or None
+        runner_pdf_url = None
         try:
             from .pdf_service import save_fiche_mission_pdf
-            pdf_url = save_fiche_mission_pdf(commande) or pdf_url
+            pdf_url = save_fiche_mission_pdf(commande, hide_intervenantes=False, update_commande=True) or pdf_url
+            if commande.runner:
+                runner_pdf_url = save_fiche_mission_pdf(commande, hide_intervenantes=True, update_commande=False)
         except Exception:
             pass
         for agent in [commande.intervenante, commande.intervenante_2]:
@@ -242,11 +245,11 @@ def notify_affectation_mission(commande, modified_after_dispatch: bool = False):
                 commande.runner.phone,
                 'mission_modifiee',
                 variables=[commande.runner.first_name or 'Runner', commande.numero, commande.bien.code, str(commande.date_prestation), str(commande.heure_prestation)[:5]],
-                media_url=pdf_url,
+                media_url=runner_pdf_url,
             )
 
 
-def notify_dispatch_20h(commande, pdf_url: str = None):
+def notify_dispatch_20h(commande, pdf_url: str = None, runner_pdf_url: str = None):
     target_pdf = pdf_url or commande.fiche_mission_pdf_url or None
     for agent in [commande.intervenante, commande.intervenante_2]:
         if agent:
@@ -264,6 +267,13 @@ def notify_dispatch_20h(commande, pdf_url: str = None):
                 media_url=target_pdf,
             )
     if commande.runner:
+        effective_runner_pdf = runner_pdf_url
+        if not effective_runner_pdf:
+            try:
+                from .pdf_service import save_fiche_mission_pdf
+                effective_runner_pdf = save_fiche_mission_pdf(commande, hide_intervenantes=True, update_commande=False)
+            except Exception:
+                effective_runner_pdf = None
         _create_app_notification(
             'airbnb_commande',
             f"Feuille de route demain — {commande.numero}",
@@ -282,19 +292,35 @@ def notify_dispatch_20h(commande, pdf_url: str = None):
                 commande.bien.quartier,
                 commande.get_nature_linge_display(),
             ],
-            media_url=target_pdf,
+            media_url=effective_runner_pdf,
         )
 
 
 # ─── 6. Annulation commande ───────────────────────────────────────────────
-def notify_commande_annulee(commande, is_tardive: bool = False):
+def notify_commande_annulee(
+    commande,
+    is_tardive: bool = False,
+    intervenante=None,
+    intervenante_2=None,
+    runner=None,
+):
+    target_intervenante = intervenante if intervenante is not None else commande.intervenante
+    target_intervenante_2 = intervenante_2 if intervenante_2 is not None else commande.intervenante_2
+    target_runner = runner if runner is not None else commande.runner
+
     suffix = " (annulation tardive)" if is_tardive else ""
     title = f"Commande annulée{suffix} — {commande.numero}"
     msg = f"La commande {commande.numero} ({commande.bien.code}) du {commande.date_prestation.strftime('%d/%m/%Y')} a été annulée."
     _create_app_notification('airbnb_commande', title, msg, target_roles=['operations'], commande_airbnb=commande, lien_url='/airbnb/commandes')
-    if commande.runner:
-        _create_app_notification('airbnb_commande', title, msg, target_user=commande.runner, commande_airbnb=commande, lien_url='/airbnb/linge')
-    for agent in [commande.intervenante, commande.intervenante_2]:
+    if target_runner:
+        _create_app_notification('airbnb_commande', title, msg, target_user=target_runner, commande_airbnb=commande, lien_url='/airbnb/linge')
+        if target_runner.phone:
+            _send_whatsapp(
+                target_runner.phone,
+                'mission_annulee',
+                variables=[target_runner.first_name or 'Runner', commande.numero, commande.bien.code],
+            )
+    for agent in [target_intervenante, target_intervenante_2]:
         if agent:
             _send_whatsapp(agent.whatsapp or agent.phone, 'mission_annulee', variables=[agent.first_name, commande.numero, commande.bien.code])
 
@@ -328,17 +354,22 @@ def notify_signalement_client(signalement):
         _send_email(client.email, title, _safe_client_email_html(client, msg))
 
 
-def notify_remise_en_etat_client(commande, heures_estimees=0):
+def notify_remise_en_etat_client(commande, heures_estimees=None):
     client = commande.bien.client if commande.bien else None
     if not client:
         return
+    from .pricing_engine import get_airbnb_config
+    cfg = get_airbnb_config()
+    tarif_h = cfg.tarif_remise_en_etat_heure or 60
+    tarif_str = f"{tarif_h:.0f}" if float(tarif_h).is_integer() else f"{tarif_h:.2f}"
+    eff_heures = heures_estimees if heures_estimees is not None else (commande.remise_en_etat_heures or 0)
     title = f"Demande d'accord remise en état — {commande.numero}"
     msg = (
-        f"Le logement {commande.bien.code} nécessite une remise en état estimée à {heures_estimees}h "
-        f"(60 DH/h). Merci de confirmer votre accord par écrit."
+        f"Le logement {commande.bien.code} nécessite une remise en état estimée à {eff_heures}h "
+        f"({tarif_str} DH/h). Merci de confirmer votre accord par écrit."
     )
     _notify_client_portal_users(client, 'airbnb_incident', title, msg, commande_airbnb=commande, lien_url='/airbnb/portail')
-    _send_whatsapp(_client_whatsapp_phone(client), 'remise_etat_client', variables=[commande.numero, commande.bien.code, str(heures_estimees)])
+    _send_whatsapp(_client_whatsapp_phone(client), 'remise_etat_client', variables=[commande.numero, commande.bien.code, str(eff_heures)])
     if client.email:
         _send_email(client.email, title, _safe_client_email_html(client, msg))
 
@@ -462,38 +493,49 @@ def notify_objet_trouve(objet):
     cmd = objet.commande
     client = objet.bien.client if objet.bien else None
     commercial = client.assigned_commercial if client else None
+    img_url = (objet.photo_url or objet.photo_mise_en_securite or '').strip() or None
     title = f"Objet trouvé signalé — {objet.bien.code}"
     msg = f"{objet.description} (Pièce : {objet.piece or 'non précisée'}) sur commande {cmd.numero}."
     _create_app_notification('airbnb_incident', title, msg, target_roles=['operations'], commande_airbnb=cmd, lien_url='/airbnb/objets-trouves')
     if commercial:
         _create_app_notification('airbnb_incident', title, msg, target_user=commercial, commande_airbnb=cmd, lien_url='/airbnb/objets-trouves')
         if commercial.phone:
-            _send_whatsapp(
-                commercial.phone,
-                'objet_trouve_signale',
-                variables=[objet.bien.code, cmd.numero, objet.description],
-                media_url=objet.photo_url or None,
-                media_type='image',
-            )
+            if img_url:
+                _send_whatsapp(
+                    commercial.phone,
+                    'objet_trouve_signale',
+                    variables=[objet.bien.code, cmd.numero, objet.description],
+                    media_url=img_url,
+                    media_type='image',
+                )
+            else:
+                logger.warning("Envoi WhatsApp objet_trouve_signale ignoré (aucune photo disponible pour HEADER=IMAGE, objet=%s).", objet.id)
     User = get_user_model()
     for ops_user in User.objects.filter(role__in=['responsable_operations', 'charge_operations'], is_active=True).exclude(phone=''):
-        _send_whatsapp(
-            ops_user.phone,
-            'objet_trouve_signale',
-            variables=[objet.bien.code, cmd.numero, objet.description],
-            media_url=objet.photo_url or None,
-            media_type='image',
-        )
+        if img_url:
+            _send_whatsapp(
+                ops_user.phone,
+                'objet_trouve_signale',
+                variables=[objet.bien.code, cmd.numero, objet.description],
+                media_url=img_url,
+                media_type='image',
+            )
+        else:
+            logger.warning("Envoi WhatsApp objet_trouve_signale (ops) ignoré : photo manquante pour HEADER=IMAGE (objet=%s).", objet.id)
 
 
 def notify_objet_trouve_client(objet):
     client = objet.bien.client if objet.bien else None
     if not client:
         return
+    img_url = (objet.photo_url or objet.photo_mise_en_securite or '').strip() or None
     title = f"Objet oublié retrouvé — {objet.bien.code}"
     msg = f"Nos équipes ont retrouvé et mis en sécurité : {objet.description}. Merci d'indiquer vos instructions de restitution."
     _notify_client_portal_users(client, 'airbnb_incident', title, msg, commande_airbnb=objet.commande, lien_url='/airbnb/portail')
-    _send_whatsapp(_client_whatsapp_phone(client), 'objet_trouve_client', variables=[objet.bien.code, objet.description], media_url=objet.photo_url or None, media_type='image')
+    if img_url:
+        _send_whatsapp(_client_whatsapp_phone(client), 'objet_trouve_client', variables=[objet.bien.code, objet.description], media_url=img_url, media_type='image')
+    else:
+        logger.warning("Envoi WhatsApp objet_trouve_client ignoré : aucune photo disponible pour HEADER=IMAGE (objet=%s).", objet.id)
     if client.email:
         _send_email(client.email, title, _safe_client_email_html(client, msg))
 

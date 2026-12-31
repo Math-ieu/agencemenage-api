@@ -110,8 +110,16 @@ class Client(models.Model):
         ):
             if self.date_demarrage_airbnb is None:
                 self.date_demarrage_airbnb = timezone.localdate()
+            duree_prob = 2
+            try:
+                from airbnb.models import AirbnbConfig
+                cfg_mois = AirbnbConfig.objects.values_list('duree_probatoire_mois', flat=True).first()
+                if cfg_mois:
+                    duree_prob = int(cfg_mois)
+            except Exception:
+                pass
             d = self.date_demarrage_airbnb
-            month_idx = d.month - 1 + 2
+            month_idx = d.month - 1 + duree_prob
             year = d.year + month_idx // 12
             month = month_idx % 12 + 1
             last_day = calendar.monthrange(year, month)[1]

@@ -14,6 +14,30 @@ def _norm_text(val: str) -> str:
     return nfkd.encode('ascii', 'ignore').decode('ascii').strip().lower()
 
 
+def is_casablanca_city(ville: str) -> bool:
+    return _norm_text(ville) == 'casablanca'
+
+
+def is_marrakech_city(ville: str) -> bool:
+    return _norm_text(ville) == 'marrakech'
+
+
+def is_no_linen_or_reassort_city(ville: str) -> bool:
+    return _norm_text(ville) in ('rabat', 'marrakech')
+
+
+def _lookup_site_zone_fee(ville: str, quartier: str):
+    """Consulte le référentiel V6 RC4 des zones (site_settings.zones) sans lever d'erreur."""
+    if not ville or not quartier:
+        return None
+    try:
+        from site_settings.zones import lookup_zone
+        res = lookup_zone(ville, quartier)
+        return res.get('fee')
+    except Exception:
+        return None
+
+
 def _parse_time(val) -> time:
     if isinstance(val, time):
         return val
@@ -40,6 +64,16 @@ def build_config_snapshot(config: AirbnbConfig) -> dict:
         'prix_4ch': str(config.prix_4ch),
         'prix_5ch': str(config.prix_5ch),
         'prix_villa_riad': str(config.prix_villa_riad),
+        'prix_hote_studio': str(config.prix_hote_studio),
+        'prix_hote_1ch': str(config.prix_hote_1ch),
+        'prix_hote_2ch': str(config.prix_hote_2ch),
+        'prix_hote_3ch': str(config.prix_hote_3ch),
+        'prix_hote_4ch': str(config.prix_hote_4ch),
+        'prix_hote_5ch': str(config.prix_hote_5ch),
+        'prix_hote_villa_riad': str(config.prix_hote_villa_riad),
+        'surcharge_marrakech_par_intervenante': str(config.surcharge_marrakech_par_intervenante),
+        'tva_active_conciergerie': bool(config.tva_active_conciergerie),
+        'tva_taux': str(config.tva_taux),
         'seuil_biens_conciergerie': config.seuil_biens_conciergerie,
         'tarif_repli_standard': str(config.tarif_repli_standard),
         'supplement_zone_eloignee': str(config.supplement_zone_eloignee),
@@ -124,6 +158,9 @@ def sync_config_from_grille(version: GrilleTarifaireVersion):
 
     snap = version.config_snapshot or {}
     decimal_snap_fields = [
+        'prix_hote_studio', 'prix_hote_1ch', 'prix_hote_2ch', 'prix_hote_3ch',
+        'prix_hote_4ch', 'prix_hote_5ch', 'prix_hote_villa_riad',
+        'surcharge_marrakech_par_intervenante', 'tva_taux',
         'tarif_repli_standard', 'supplement_zone_eloignee', 'prix_reassort_essentiel',
         'prix_reassort_confort', 'prix_video', 'prix_materiel', 'tarif_remise_en_etat_heure',
         'prix_set_linge_standard', 'prix_piece_supp_linge', 'forfait_min_linge',
@@ -131,6 +168,8 @@ def sync_config_from_grille(version: GrilleTarifaireVersion):
     for f in decimal_snap_fields:
         if f in snap and snap[f] is not None:
             setattr(config, f, Decimal(str(snap[f])))
+    if 'tva_active_conciergerie' in snap and snap['tva_active_conciergerie'] is not None:
+        config.tva_active_conciergerie = bool(snap['tva_active_conciergerie'])
     if 'seuil_biens_conciergerie' in snap and snap['seuil_biens_conciergerie'] is not None:
         config.seuil_biens_conciergerie = int(snap['seuil_biens_conciergerie'])
     if 'zones_eloignees_list' in snap and isinstance(snap['zones_eloignees_list'], list):
@@ -328,7 +367,7 @@ def verifier_seuil_client(client, today: date = None, apply_downgrade: bool = Fa
                         entite_id=str(client.id),
                         action='reclassement_tarif_standard',
                         user=user if (user and getattr(user, 'is_authenticated', False)) else None,
-                        motif=f"Bascule M+1 vers tarif standard ({config.tarif_repli_standard} DH / 4h) : {nb_actifs} bien(s) actif(s) < {seuil}.",
+                        motif=f"Bascule M+1 vers grille Hôte (1–2 biens) : {nb_actifs} bien(s) actif(s) < {seuil}.",
                         valeur_apres={'nb_biens_actifs': nb_actifs, 'eligible_conciergerie': False},
                     )
         else:
@@ -360,19 +399,43 @@ def validate_rabat_rules(
     nature_linge: str = 'sans_linge',
     services_souscrits: list = None,
     ramassage_specifique: bool = False,
+    options: list = None,
+    reassort: str = None,
 ):
     """
-    Règle géographique Rabat (Brief §3.4) :
-    À Rabat, ménage uniquement (pas de module linge / pas de ramassage à ce stade).
+    Règle géographique V6 RC4 (Casablanca / Rabat / Marrakech) :
+    - Casablanca : ménage + vidéo + matériel + linge + packs réassort.
+    - Rabat & Marrakech : ménage + vidéo + matériel uniquement.
+      Service linge, ramassage et packs réassort (Essentiel/Confort) interdits hors Casablanca.
     """
-    city = _norm_text(ville or (bien.ville if bien else ''))
-    if city == 'rabat':
-        if services_souscrits and any(_norm_text(s) == 'linge' for s in services_souscrits):
-            raise ValidationError("À Rabat, le module linge et le ramassage sont indisponibles (ménage uniquement).")
+    raw_city = ville or (bien.ville if bien else '')
+    city = _norm_text(raw_city)
+    if city in ('rabat', 'marrakech'):
+        city_label = 'Rabat' if city == 'rabat' else 'Marrakech'
+        if services_souscrits and any(_norm_text(s) in ('linge', 'ramassage', 'reassort') for s in services_souscrits):
+            raise ValidationError(
+                f"À {city_label}, le service linge, le ramassage et les packs réassort sont indisponibles (disponibles uniquement à Casablanca)."
+            )
         if nature_linge and nature_linge != 'sans_linge':
-            raise ValidationError("À Rabat, seul le ménage sans gestion de linge est disponible à ce stade.")
+            raise ValidationError(
+                f"À {city_label}, seul le ménage sans gestion de linge est disponible (service linge uniquement à Casablanca)."
+            )
         if ramassage_specifique:
-            raise ValidationError("À Rabat, le ramassage spécifique de linge n'est pas disponible.")
+            raise ValidationError(
+                f"À {city_label}, le ramassage spécifique de linge n'est pas disponible."
+            )
+        reassort_norm = _norm_text(reassort or '')
+        if reassort_norm in ('essentiel', 'confort', 'reassort_essentiel', 'reassort_confort'):
+            raise ValidationError(
+                f"À {city_label}, les packs réassort consommables ne sont pas disponibles (disponibles uniquement à Casablanca)."
+            )
+        if options and isinstance(options, list):
+            for opt in options:
+                code_raw = _norm_text(opt.get('code') or opt.get('id') or '') if isinstance(opt, dict) else _norm_text(opt)
+                if code_raw in ('reassort_essentiel', 'essentiel', 'reassort_confort', 'confort', 'ramassage_specifique', 'ramassage_seul'):
+                    raise ValidationError(
+                        f"À {city_label}, les packs réassort et le ramassage de linge sont indisponibles (disponibles uniquement à Casablanca)."
+                    )
 
 
 def normalize_commande_options(
@@ -553,17 +616,29 @@ def calculate_commande_pricing(
     allow_custom_options: bool = False,
 ) -> dict:
     """
-    Calcule la décomposition du prix d'une commande / turnover Airbnb à partir de la version
-    de grille tarifaire active à la date de prestation.
+    Calcule la décomposition du prix d'une commande / turnover Airbnb (aligné V6 RC4) :
+    - Grille Hôte (1–2 biens, TTC) vs Conciergerie (3+ biens, DH HT)
+    - Marrakech : +50 DH / intervenante inclus (+50 DH Studio..5ch, +100 DH Villa/Riad), sans cumul zone éloignée
+    - Casablanca & Rabat : +50 DH si zone éloignée (référentiel V6 RC4 ou config)
+    - Rabat & Marrakech : linge, ramassage et packs réassort interdits
     """
+    if bien:
+        validate_rabat_rules(
+            bien=bien,
+            options=options,
+            reassort=reassort,
+            ramassage_specifique=ramassage_specifique,
+        )
+
     config = get_airbnb_config()
     version = get_active_grille_version(date_prestation)
     snap = version.config_snapshot if version and version.config_snapshot else {}
     tarifs_map = version.tarifs_json if version and version.tarifs_json else {}
+    interv_map = (version.intervenantes_json if version and version.intervenantes_json else None) or (config.intervenantes_par_typologie or {})
 
     target_typologie = typologie or bien.typologie
 
-    base_price_map = {
+    conciergerie_price_map = {
         'studio': Decimal(str(tarifs_map.get('studio', config.prix_studio))),
         '1ch': Decimal(str(tarifs_map.get('1ch', config.prix_1ch))),
         '2ch': Decimal(str(tarifs_map.get('2ch', config.prix_2ch))),
@@ -572,27 +647,47 @@ def calculate_commande_pricing(
         '5ch': Decimal(str(tarifs_map.get('5ch', config.prix_5ch))),
         'villa_riad': Decimal(str(tarifs_map.get('villa_riad', config.prix_villa_riad))),
     }
+    hote_price_map = {
+        'studio': Decimal(str(snap.get('prix_hote_studio', config.prix_hote_studio))),
+        '1ch': Decimal(str(snap.get('prix_hote_1ch', config.prix_hote_1ch))),
+        '2ch': Decimal(str(snap.get('prix_hote_2ch', config.prix_hote_2ch))),
+        '3ch': Decimal(str(snap.get('prix_hote_3ch', config.prix_hote_3ch))),
+        '4ch': Decimal(str(snap.get('prix_hote_4ch', config.prix_hote_4ch))),
+        '5ch': Decimal(str(snap.get('prix_hote_5ch', config.prix_hote_5ch))),
+        'villa_riad': Decimal(str(snap.get('prix_hote_villa_riad', config.prix_hote_villa_riad))),
+    }
+
+    nb_intervenantes = int(interv_map.get(target_typologie, 2 if target_typologie == 'villa_riad' else 1) or 1)
+    is_marrakech = is_marrakech_city(bien.ville if bien else '')
+    marrakech_unit = Decimal(str(snap.get('surcharge_marrakech_par_intervenante', config.surcharge_marrakech_par_intervenante)))
+    marrakech_surcharge = (marrakech_unit * Decimal(nb_intervenantes)) if (is_marrakech and menage_inclus) else Decimal('0.00')
 
     tarif_repli_applique = False
     if not menage_inclus:
         prix_menage = Decimal('0.00')
     elif _should_apply_standard_repli(bien, config, enforce_threshold=enforce_threshold):
-        tarif_repli_val = snap.get('tarif_repli_standard', config.tarif_repli_standard)
-        prix_menage = Decimal(str(tarif_repli_val))
+        prix_menage = hote_price_map.get(target_typologie, Decimal(str(config.prix_hote_studio))) + marrakech_surcharge
         tarif_repli_applique = True
     else:
-        prix_menage = base_price_map.get(target_typologie, Decimal(str(config.prix_studio)))
+        prix_menage = conciergerie_price_map.get(target_typologie, Decimal(str(config.prix_studio))) + marrakech_surcharge
 
-    # Zone éloignée (+50 DH par défaut si ménage inclus)
-    zones_list = snap.get('zones_eloignees_list', config.zones_eloignees_list) or []
-    matching_zones = {_norm_text(z) for z in zones_list if z}
-    is_zone_eloignee = bool(bien.zone_eloignee)
-    if not is_zone_eloignee and bien.quartier:
-        if _norm_text(bien.quartier) in matching_zones:
-            is_zone_eloignee = True
+    # Zone éloignée (+50 DH par défaut si ménage inclus, hors Marrakech où le déplacement est déjà inclus)
+    if is_marrakech:
+        is_zone_eloignee = False
+        supplement_zone = Decimal('0.00')
+    else:
+        zones_list = snap.get('zones_eloignees_list', config.zones_eloignees_list) or []
+        matching_zones = {_norm_text(z) for z in zones_list if z}
+        is_zone_eloignee = bool(bien.zone_eloignee)
+        if not is_zone_eloignee and bien.quartier:
+            q_norm = _norm_text(bien.quartier)
+            if q_norm in matching_zones or any(z and z in q_norm for z in matching_zones):
+                is_zone_eloignee = True
+            elif _lookup_site_zone_fee(bien.ville, bien.quartier) == 50:
+                is_zone_eloignee = True
 
-    supp_zone_val = Decimal(str(snap.get('supplement_zone_eloignee', config.supplement_zone_eloignee)))
-    supplement_zone = supp_zone_val if (is_zone_eloignee and menage_inclus) else Decimal('0.00')
+        supp_zone_val = Decimal(str(snap.get('supplement_zone_eloignee', config.supplement_zone_eloignee)))
+        supplement_zone = supp_zone_val if (is_zone_eloignee and menage_inclus) else Decimal('0.00')
 
     # Options normalisées (exclusivité Réassort)
     normalized_options, prix_options = normalize_commande_options(
@@ -613,18 +708,35 @@ def calculate_commande_pricing(
     if remise_en_etat_dec < 0:
         raise ValidationError("La remise en état ne peut pas être négative.")
 
-    total_ttc_hors_linge = prix_menage + supplement_zone + prix_options + remise_en_etat_dec
+    client = getattr(bien, 'client', None) if bien else None
+    is_b2b_ht = (
+        (not tarif_repli_applique)
+        or (client is not None and (getattr(client, 'segment', None) == 'entreprise' or getattr(client, 'type_client_airbnb', None) == 'conciergerie'))
+    )
+    montant_ht = prix_menage + supplement_zone + prix_options + remise_en_etat_dec
+    tva_active_cfg = bool(snap.get('tva_active_conciergerie', config.tva_active_conciergerie))
+    tva_active = bool(is_b2b_ht and tva_active_cfg)
+    tva_taux = Decimal(str(snap.get('tva_taux', config.tva_taux) or 0)) if tva_active else Decimal('0.00')
+    montant_tva = (montant_ht * tva_taux / Decimal('100')).quantize(Decimal('0.01')) if tva_active else Decimal('0.00')
+    total_ttc_hors_linge = montant_ht + montant_tva
 
     return {
         'typologie': target_typologie,
         'grille_version': version.version_label if version else 'config',
+        'grille_appliquee': 'hote' if tarif_repli_applique else 'conciergerie',
         'tarif_repli_applique': tarif_repli_applique,
+        'is_b2b_ht': is_b2b_ht,
+        'devise_mention': 'DH HT' if is_b2b_ht else 'DH',
+        'surcharge_marrakech': float(marrakech_surcharge),
         'prix_menage': float(prix_menage),
         'is_zone_eloignee': is_zone_eloignee,
         'supplement_zone': float(supplement_zone),
         'options': normalized_options,
         'prix_options': float(prix_options),
         'remise_en_etat': float(remise_en_etat_dec),
+        'montant_ht': float(montant_ht),
+        'montant_tva': float(montant_tva),
+        'tva_active': tva_active,
         'total_ttc_hors_linge': float(total_ttc_hors_linge),
     }
 
@@ -730,12 +842,17 @@ def forcer_prix_commande(
     commande.prix_menage = Decimal(str(nouveau_prix_menage))
     if nouveau_supplement_zone is not None:
         commande.supplement_zone = Decimal(str(nouveau_supplement_zone))
+    effective_remise = (
+        (commande.remise_en_etat or Decimal('0.00'))
+        if commande.remise_en_etat_statut == 'accord_ecrit'
+        else Decimal('0.00')
+    )
     commande.total_ttc = (
         commande.prix_menage
         + (commande.supplement_zone or Decimal('0.00'))
         + (commande.prix_options or Decimal('0.00'))
         + (commande.montant_linge or Decimal('0.00'))
-        + (commande.remise_en_etat or Decimal('0.00'))
+        + effective_remise
     )
     commande.prix_force_par = user
     commande.prix_force_motif = str(motif).strip()

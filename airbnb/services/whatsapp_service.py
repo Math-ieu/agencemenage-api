@@ -66,9 +66,14 @@ def dispatch_missions_for_date(target_date: date = None) -> dict:
 
     dispatched = []
     for cmd in commandes:
-        pdf_url = save_fiche_mission_pdf(cmd)
+        pdf_url = save_fiche_mission_pdf(cmd, hide_intervenantes=False, update_commande=True)
+        runner_pdf_url = (
+            save_fiche_mission_pdf(cmd, hide_intervenantes=True, update_commande=False)
+            if cmd.runner
+            else None
+        )
         mission_data = generate_mission_pdf_data(cmd)
-        notify_dispatch_20h(cmd, pdf_url=pdf_url)
+        notify_dispatch_20h(cmd, pdf_url=pdf_url, runner_pdf_url=runner_pdf_url)
         cmd.fiche_envoyee_le = timezone.now()
         cmd.save(update_fields=['fiche_envoyee_le', 'updated_at'])
         dispatched.append({

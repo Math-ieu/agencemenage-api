@@ -216,12 +216,17 @@ def _recompute_commande_linge(commande: CommandeAirbnb):
         for f in filets
         for obs in f.observations.filter(facturee=True)
     )
+    effective_remise = (
+        (commande.remise_en_etat or Decimal('0.00'))
+        if commande.remise_en_etat_statut == 'accord_ecrit'
+        else Decimal('0.00')
+    )
     commande.montant_linge = total_filets + total_obs
     commande.total_ttc = (
         (commande.prix_menage or Decimal('0.00'))
         + (commande.supplement_zone or Decimal('0.00'))
         + (commande.prix_options or Decimal('0.00'))
-        + (commande.remise_en_etat or Decimal('0.00'))
+        + effective_remise
         + commande.montant_linge
     )
     commande.save(update_fields=['montant_linge', 'total_ttc', 'updated_at'])
@@ -508,15 +513,17 @@ def toggle_observation_facturation(
     Règle : la pièce n'est JAMAIS retirée du filet.
     """
     observation.facturee = bool(facturee)
+    role = getattr(user, 'role', None) if user else None
+    can_set_amount = role in (None, 'admin', 'responsable_commercial', 'commercial', 'responsable_facturation')
     if observation.facturee:
-        if montant_facture is not None:
-            observation.montant_facture = Decimal(str(montant_facture))
-        elif observation.montant_facture and Decimal(str(observation.montant_facture)) > 0:
-            observation.montant_facture = Decimal(str(observation.montant_facture))
+        if montant_facture not in (None, '') and can_set_amount:
+            amt = Decimal(str(montant_facture))
+            if amt < 0:
+                raise ValidationError("Le montant de l'observation ne peut pas être négatif.")
+            observation.montant_facture = amt
         else:
-            cfg = get_airbnb_config()
-            unit_tarif = Decimal(str(cfg.prix_piece_supp_linge or Decimal('5.00')))
-            observation.montant_facture = unit_tarif * Decimal(str(observation.quantite or 1))
+            # B-05 : Ne jamais ajouter un supplément automatique 5 DH * qty qui doublerait la facturation du filet déjà compté.
+            observation.montant_facture = Decimal('0.00')
     else:
         observation.montant_facture = Decimal('0.00')
     observation.save(update_fields=['facturee', 'montant_facture'])

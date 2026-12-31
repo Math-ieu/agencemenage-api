@@ -17,6 +17,7 @@ def default_intervenantes_par_typologie():
 
 def default_zones_eloignees():
     return [
+        # Casablanca (zones éloignées V6 RC4)
         "Bouskoura",
         "Dar Bouazza",
         "Mohammédia",
@@ -25,6 +26,35 @@ def default_zones_eloignees():
         "Benslimane",
         "Sidi Rahal",
         "Almaz",
+        "Tamaris",
+        "Nouaceur",
+        "Médiouna",
+        "Tit Mellil",
+        "Zenata",
+        "Aéropôle",
+        "Aïn Harrouda",
+        "Echellalate",
+        "Errahma",
+        "Golf City",
+        "Jack Beach",
+        "Lahraouiyine",
+        "Ouled Azzouz",
+        "Ouled Saleh",
+        "Sapino",
+        # Rabat (zones éloignées V6 RC4)
+        "Harhoura",
+        "Témara",
+        "Skhirat",
+        "Tamesna",
+        "Bouknadel",
+        "Aïn Atiq",
+        "Aïn Aouda",
+        "El Menzeh",
+        "Plage des Nations",
+        "Sables d'Or",
+        "Val d'Or",
+        "Sidi Yahya Zaër",
+        "Mers El Kheir",
     ]
 
 
@@ -70,6 +100,36 @@ class AirbnbConfig(models.Model):
     prix_4ch = models.DecimalField(max_digits=10, decimal_places=2, default=220.00, verbose_name="Prix 4 Chambres")
     prix_5ch = models.DecimalField(max_digits=10, decimal_places=2, default=250.00, verbose_name="Prix 5 Chambres")
     prix_villa_riad = models.DecimalField(max_digits=10, decimal_places=2, default=300.00, verbose_name="Prix Villa / Riad")
+
+    # Tarifs de base ménage Hôte (1–2 biens, TTC — grille V6 RC4)
+    prix_hote_studio = models.DecimalField(max_digits=10, decimal_places=2, default=180.00, verbose_name="Prix Hôte Studio")
+    prix_hote_1ch = models.DecimalField(max_digits=10, decimal_places=2, default=180.00, verbose_name="Prix Hôte 1 Chambre")
+    prix_hote_2ch = models.DecimalField(max_digits=10, decimal_places=2, default=210.00, verbose_name="Prix Hôte 2 Chambres")
+    prix_hote_3ch = models.DecimalField(max_digits=10, decimal_places=2, default=240.00, verbose_name="Prix Hôte 3 Chambres")
+    prix_hote_4ch = models.DecimalField(max_digits=10, decimal_places=2, default=270.00, verbose_name="Prix Hôte 4 Chambres")
+    prix_hote_5ch = models.DecimalField(max_digits=10, decimal_places=2, default=300.00, verbose_name="Prix Hôte 5 Chambres")
+    prix_hote_villa_riad = models.DecimalField(max_digits=10, decimal_places=2, default=400.00, verbose_name="Prix Hôte Villa / Riad")
+
+    # Supplément Marrakech inclus par intervenante/passage (V6 RC4 : +50 DH, Villa/Riad +100 DH)
+    surcharge_marrakech_par_intervenante = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        default=50.00,
+        verbose_name="Supplément Marrakech par intervenante (MAD)",
+    )
+
+    # Fiscalité B2B Conciergerie
+    tva_active_conciergerie = models.BooleanField(
+        default=False,
+        verbose_name="Appliquer TVA sur factures Conciergerie B2B",
+    )
+    tva_taux = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        default=20.00,
+        verbose_name="Taux TVA (%)",
+    )
+
     intervenantes_par_typologie = models.JSONField(
         default=default_intervenantes_par_typologie,
         blank=True,

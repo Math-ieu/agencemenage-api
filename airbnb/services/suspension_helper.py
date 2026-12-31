@@ -26,13 +26,18 @@ def check_and_lift_client_suspension(client, user=None):
         return {'lifted': False, 'reason': 'overdue_invoices_remaining', 'reactivable_count': 0}
 
     was_suspended = (client.statut_airbnb == 'suspendu')
-    reactivable_count = CommandeAirbnb.objects.filter(
+    future_suspended_qs = CommandeAirbnb.objects.filter(
         bien__client=client,
         statut='annulee',
         annulee_par_suspension=True,
         date_prestation__gte=today,
-        reactivable_apres_suspension=False,
-    ).update(reactivable_apres_suspension=True)
+    )
+    future_suspended_qs.filter(reactivable_apres_suspension=False).update(
+        reactivable_apres_suspension=True
+    )
+    reactivable_count = future_suspended_qs.filter(
+        reactivable_apres_suspension=True
+    ).count()
 
     if was_suspended:
         client.statut_airbnb = 'actif'

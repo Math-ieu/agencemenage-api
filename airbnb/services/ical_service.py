@@ -3,7 +3,7 @@ import logging
 import re
 import socket
 import urllib.request
-from datetime import date, time
+from datetime import date, time, timedelta
 from decimal import Decimal
 from urllib.parse import urlsplit
 from django.core.exceptions import ValidationError
@@ -19,6 +19,7 @@ from .pricing_engine import (
     calculate_commande_pricing,
     check_cutoff_constraint,
     get_airbnb_config,
+    is_no_linen_or_reassort_city,
     validate_rabat_rules,
 )
 
@@ -203,9 +204,11 @@ def sync_bien_ical_turnovers(bien: Bien, ical_content: str = None) -> dict:
         default_heure = raw_heure
     creneau = 'matin' if default_heure.hour < 12 else 'apres_midi'
 
-    is_rabat = (bien.ville or '').strip().lower() == 'rabat'
+    is_no_linen_city = is_no_linen_or_reassort_city(bien.ville)
     has_prior_linen = FiletLinge.objects.filter(bien=bien).exists()
-    default_nature_linge = 'sans_linge' if is_rabat else ('depot_ramassage' if has_prior_linen else 'ramassage_seul')
+    default_nature_linge = 'sans_linge' if is_no_linen_city else ('depot_ramassage' if has_prior_linen else 'ramassage_seul')
+    horizon_days = int(cfg.ical_horizon_jours or 15)
+    horizon_limit = today + timedelta(days=horizon_days)
 
     created_count = 0
     existing_count = 0
@@ -213,7 +216,7 @@ def sync_bien_ical_turnovers(bien: Bien, ical_content: str = None) -> dict:
 
     for ev in events:
         checkout_date = ev.get('dtend')
-        if not checkout_date or checkout_date < today:
+        if not checkout_date or checkout_date < today or checkout_date > horizon_limit:
             continue
 
         uid = (ev.get('uid') or '').strip()
@@ -292,7 +295,12 @@ def confirmer_proposition(commande: CommandeAirbnb, overrides: dict = None, user
     if 'consigne_ponctuelle' in data:
         commande.consigne_ponctuelle = data['consigne_ponctuelle'] or ''
 
-    validate_rabat_rules(bien=bien, nature_linge=commande.nature_linge)
+    validate_rabat_rules(
+        bien=bien,
+        nature_linge=commande.nature_linge,
+        options=data.get('options', commande.options),
+        reassort=data.get('reassort'),
+    )
 
     role = getattr(user, 'role', None) if user else None
     cutoff = check_cutoff_constraint(

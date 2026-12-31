@@ -392,6 +392,26 @@ class AirbnbConfigViewSet(viewsets.ModelViewSet):
         serializer = self.get_serializer(config)
         return Response(serializer.data)
 
+    def perform_update(self, serializer):
+        config = serializer.save()
+        # B-08 : Si une version de grille tarifaire existe, créer une version active reflétant
+        # immédiatement les nouveaux paramètres pour que calculate_commande_pricing les applique.
+        if GrilleTarifaireVersion.objects.exists():
+            from .services.pricing_engine import (
+                build_config_snapshot,
+                build_tarifs_json,
+                create_grille_tarifaire_version,
+            )
+            now_label = timezone.localtime().strftime('%Y-%m-%d-%H%M%S')
+            create_grille_tarifaire_version(
+                version_label=f"cfg-{now_label}",
+                date_entree_vigueur=timezone.localdate(),
+                tarifs_json=build_tarifs_json(config),
+                intervenantes_json=dict(config.intervenantes_par_typologie or {}),
+                config_snapshot=build_config_snapshot(config),
+                user=self.request.user,
+            )
+
 
 class GrilleTarifaireVersionViewSet(viewsets.ModelViewSet):
     queryset = GrilleTarifaireVersion.objects.all()
@@ -796,14 +816,32 @@ class CommandeAirbnbViewSet(viewsets.ModelViewSet):
             raise DRFValidationError({'date_prestation': cutoff['message']})
 
         allow_custom = getattr(self.request.user, 'role', None) in ('admin', 'responsable_commercial')
+        explicit_ramassage_specifique = bool(self.request.data.get('ramassage_specifique')) or any(
+            (o.get('code') if isinstance(o, dict) else o) == 'ramassage_specifique'
+            for o in (options or [])
+        )
+        raw_menage_inclus = self.request.data.get('menage_inclus')
+        if raw_menage_inclus is None:
+            menage_inclus = not explicit_ramassage_specifique
+        elif isinstance(raw_menage_inclus, str):
+            menage_inclus = raw_menage_inclus.strip().lower() not in ('false', '0', 'no', 'non')
+        else:
+            menage_inclus = bool(raw_menage_inclus)
         try:
+            if bien:
+                validate_rabat_rules(
+                    bien=bien,
+                    nature_linge=nature_linge,
+                    ramassage_specifique=explicit_ramassage_specifique,
+                    options=options,
+                )
             pricing = calculate_commande_pricing(
                 bien=bien,
                 options=options,
                 remise_en_etat=remise_en_etat,
                 date_prestation=date_prestation,
-                ramassage_specifique=(nature_linge == 'ramassage_seul'),
-                menage_inclus=(nature_linge != 'ramassage_seul'),
+                ramassage_specifique=explicit_ramassage_specifique,
+                menage_inclus=menage_inclus,
                 allow_custom_options=allow_custom,
             )
         except DjangoValidationError as exc:
@@ -866,13 +904,25 @@ class CommandeAirbnbViewSet(viewsets.ModelViewSet):
         new_nature_linge = serializer.validated_data.get('nature_linge', commande.nature_linge)
         new_options = serializer.validated_data.get('options', commande.options or [])
 
-        # Validation Rabat + Réassort sur état effectif
+        # Validation géographique V6 RC4 (Rabat & Marrakech) + Réassort sur état effectif
+        explicit_ramassage_specifique = bool(self.request.data.get('ramassage_specifique')) or any(
+            (o.get('code') if isinstance(o, dict) else o) == 'ramassage_specifique'
+            for o in (new_options or [])
+        )
+        raw_menage_inclus = self.request.data.get('menage_inclus')
+        if raw_menage_inclus is None:
+            menage_inclus = not explicit_ramassage_specifique
+        elif isinstance(raw_menage_inclus, str):
+            menage_inclus = raw_menage_inclus.strip().lower() not in ('false', '0', 'no', 'non')
+        else:
+            menage_inclus = bool(raw_menage_inclus)
         try:
             if new_bien:
                 validate_rabat_rules(
                     bien=new_bien,
                     nature_linge=new_nature_linge,
-                    ramassage_specifique=(new_nature_linge == 'ramassage_seul'),
+                    ramassage_specifique=explicit_ramassage_specifique,
+                    options=new_options,
                 )
             allow_custom = role in ('admin', 'responsable_commercial')
             normalize_commande_options(new_options, allow_custom_options=allow_custom)
@@ -913,14 +963,19 @@ class CommandeAirbnbViewSet(viewsets.ModelViewSet):
             save_kwargs['hors_delai_derogation'] = True
 
         if not (commande.prix_force_par_id is not None and not pricing_inputs_changed):
+            effective_remise = (
+                commande.remise_en_etat
+                if commande.remise_en_etat_statut == 'accord_ecrit'
+                else Decimal('0.00')
+            )
             try:
                 pricing = calculate_commande_pricing(
                     bien=new_bien,
                     options=new_options,
-                    remise_en_etat=commande.remise_en_etat,
+                    remise_en_etat=effective_remise,
                     date_prestation=new_date,
-                    ramassage_specifique=(new_nature_linge == 'ramassage_seul'),
-                    menage_inclus=(new_nature_linge != 'ramassage_seul'),
+                    ramassage_specifique=explicit_ramassage_specifique,
+                    menage_inclus=menage_inclus,
                     allow_custom_options=allow_custom,
                 )
             except DjangoValidationError as exc:
@@ -1009,7 +1064,7 @@ class CommandeAirbnbViewSet(viewsets.ModelViewSet):
             except DjangoValidationError as exc:
                 return Response({'error': _extract_error_message(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
-        commande.statut = 'saisie'
+        commande.statut = 'confirmee'
         commande.save(update_fields=['statut', 'updated_at'])
         notify_commande_confirmee(commande)
         payload = {'success': True, 'statut': commande.statut}
@@ -1083,6 +1138,9 @@ class CommandeAirbnbViewSet(viewsets.ModelViewSet):
         motif = request.data.get('motif', '')
         old_statut = commande.statut
         was_dispatched = bool(commande.fiche_envoyee_le)
+        prev_intervenante = commande.intervenante
+        prev_intervenante_2 = commande.intervenante_2
+        prev_runner = commande.runner
         commande.statut = 'annulee'
         commande.annulee_le = timezone.now()
         commande.annulation_motif = motif
@@ -1114,6 +1172,9 @@ class CommandeAirbnbViewSet(viewsets.ModelViewSet):
         notify_commande_annulee(
             commande,
             is_tardive=was_dispatched or hors_delai or (old_statut in ('assignee', 'en_cours')),
+            intervenante=prev_intervenante,
+            intervenante_2=prev_intervenante_2,
+            runner=prev_runner,
         )
         return Response({
             'success': True,
@@ -1152,8 +1213,8 @@ class CommandeAirbnbViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=['post'], url_path='forcer_prix')
     def forcer_prix(self, request, pk=None):
-        if getattr(request.user, 'role', None) not in ('admin', 'responsable_commercial'):
-            raise PermissionDenied("Seuls Admin et Responsable Commercial peuvent forcer le prix.")
+        if getattr(request.user, 'role', None) not in ('admin', 'responsable_commercial', 'moderateur'):
+            raise PermissionDenied("Seuls Admin, Responsable Commercial et Modérateur peuvent forcer le prix.")
         serializer = ForcerPrixSerializer(data=request.data)
         if not serializer.is_valid():
             return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
@@ -1442,7 +1503,13 @@ class CommandeAirbnbViewSet(viewsets.ModelViewSet):
             )
         try:
             heures = Decimal(str(request.data.get('heures', commande.remise_en_etat_heures or 0)))
-            montant = Decimal(str(request.data.get('montant', commande.remise_en_etat or 0)))
+            raw_montant = request.data.get('montant')
+            if raw_montant in (None, ''):
+                cfg = get_airbnb_config()
+                tarif_h = Decimal(str(cfg.tarif_remise_en_etat_heure or Decimal('60.00')))
+                montant = (heures * tarif_h).quantize(Decimal('0.01'))
+            else:
+                montant = Decimal(str(raw_montant))
         except (InvalidOperation, ValueError, TypeError):
             return Response({'error': "Montant ou heures invalides."}, status=status.HTTP_400_BAD_REQUEST)
         if heures < 0 or montant < 0:
@@ -1468,7 +1535,7 @@ class CommandeAirbnbViewSet(viewsets.ModelViewSet):
         commande = self.get_object()
         commande.remise_en_etat_statut = 'envoyee_client'
         commande.save(update_fields=['remise_en_etat_statut', 'updated_at'])
-        notify_remise_en_etat_client(commande)
+        notify_remise_en_etat_client(commande, heures_estimees=commande.remise_en_etat_heures or 0)
         return Response({'success': True, 'remise_en_etat_statut': commande.remise_en_etat_statut})
 
     @action(detail=True, methods=['post'])
@@ -1770,9 +1837,10 @@ class FiletLingeViewSet(viewsets.ModelViewSet):
                 )
 
         if cmd_depot:
-            if (cmd_depot.bien.ville or '').strip().lower() == 'rabat':
+            from .services.pricing_engine import is_no_linen_or_reassort_city
+            if is_no_linen_or_reassort_city(cmd_depot.bien.ville):
                 return Response(
-                    {'error': "Service linge / dépôt interdit à Rabat."},
+                    {'error': f"Service linge / dépôt indisponible à {cmd_depot.bien.ville} (Casablanca uniquement)."},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
             if cmd_depot.nature_linge not in ('depot_ramassage', 'depot_seul'):
@@ -1841,6 +1909,7 @@ class FiletLingeViewSet(viewsets.ModelViewSet):
             )
             .exclude(statut__in=['proposition', 'brouillon', 'annulee', 'suspendue'])
             .exclude(bien__ville__iexact='rabat')
+            .exclude(bien__ville__iexact='marrakech')
             .select_related('bien', 'runner')
             .prefetch_related('filets_deposes')
         )
