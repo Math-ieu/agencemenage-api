@@ -10,6 +10,9 @@ class ClientSerializer(serializers.ModelSerializer):
     nb_biens_actifs_airbnb = serializers.SerializerMethodField()
     sous_seuil_alerte = serializers.SerializerMethodField()
     en_periode_probatoire = serializers.SerializerMethodField()
+    assigned_commercial_name = serializers.SerializerMethodField()
+    assigned_commercial_phone = serializers.SerializerMethodField()
+    assigned_commercial_email = serializers.SerializerMethodField()
 
     class Meta:
         model = Client
@@ -74,6 +77,21 @@ class ClientSerializer(serializers.ModelSerializer):
         if not obj.probatoire_jusqu_au:
             return False
         return timezone.localdate() <= obj.probatoire_jusqu_au
+
+    def get_assigned_commercial_name(self, obj):
+        c = getattr(obj, 'assigned_commercial', None)
+        if not c:
+            return ''
+        full = f"{c.first_name} {c.last_name}".strip()
+        return full or c.username or ''
+
+    def get_assigned_commercial_phone(self, obj):
+        c = getattr(obj, 'assigned_commercial', None)
+        return (getattr(c, 'phone', '') or '') if c else ''
+
+    def get_assigned_commercial_email(self, obj):
+        c = getattr(obj, 'assigned_commercial', None)
+        return (getattr(c, 'email', '') or '') if c else ''
 
 
 class ClientListSerializer(serializers.ModelSerializer):

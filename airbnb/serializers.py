@@ -70,10 +70,8 @@ _COMMANDE_CONCIERGERIE_HIDDEN_FIELDS = (
 
 
 def _mask_commande_data(data, role):
-    if role == 'runner':
+    if role in ('runner', 'responsable_linge'):
         return _strip_fields(data, _COMMANDE_RUNNER_HIDDEN_FIELDS)
-    if role == 'responsable_linge':
-        return _strip_fields(data, _COMMANDE_PRICING_FIELDS)
     if role == 'client_conciergerie':
         return _strip_fields(data, _COMMANDE_CONCIERGERIE_HIDDEN_FIELDS)
     return data
@@ -315,6 +313,7 @@ class ObservationLingeSerializer(serializers.ModelSerializer):
 
 class FiletLingeSerializer(serializers.ModelSerializer):
     bien_code = serializers.CharField(source='bien.code', read_only=True)
+    bien_sets_rechange_client = serializers.IntegerField(source='bien.sets_rechange_client', read_only=True)
     client_name = serializers.SerializerMethodField()
     commande_ramassage_numero = serializers.CharField(source='commande_ramassage.numero', read_only=True)
     commande_depot_numero = serializers.CharField(source='commande_depot.numero', read_only=True)

@@ -495,7 +495,8 @@ class FiletLinge(models.Model):
     STATUT_CHOICES = [
         ('compte_runner', 'Compté par Runner'),
         ('en_laverie', 'En Laverie (Réceptionné)'),
-        ('en_traitement', 'En Lavage / Séchage'),
+        ('en_traitement', 'En Lavage'),
+        ('en_sechage', 'En Séchage / Repassage'),
         ('pret', 'Prêt (Emballé)'),
         ('remis_runner', 'Remis au Runner'),
         ('depose', 'Déposé chez le client'),

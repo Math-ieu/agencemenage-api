@@ -600,7 +600,7 @@ def verifier_suspensions_et_relances(today: date = None, user=None) -> dict:
     ref_date = today or timezone.localdate()
     from .notification_service import notify_rappel_impaye, notify_suspension_client
 
-    # 1. Relances J-1
+    # 1. Relances J-1 (B-11 : strictement idempotent par facture et par jour)
     tomorrow = ref_date + timedelta(days=1)
     due_tomorrow = Facture.objects.filter(
         source=Facture.SOURCE_AIRBNB,
@@ -609,7 +609,23 @@ def verifier_suspensions_et_relances(today: date = None, user=None) -> dict:
     ).select_related('client')
     reminders_sent = 0
     for fac in due_tomorrow:
+        already_sent = JournalAuditAirbnb.objects.filter(
+            entite='Facture',
+            entite_id=str(fac.id),
+            action='rappel_impaye_j1',
+            timestamp__date=ref_date,
+        ).exists()
+        if already_sent:
+            continue
         notify_rappel_impaye(fac)
+        JournalAuditAirbnb.objects.create(
+            entite='Facture',
+            entite_id=str(fac.id),
+            action='rappel_impaye_j1',
+            user=user if (user and getattr(user, 'is_authenticated', False)) else None,
+            motif=f"Rappel échéance J-1 envoyé pour facture {fac.numero} (échéance {fac.date_echeance})",
+            valeur_apres={'date_rappel': str(ref_date), 'date_echeance': str(fac.date_echeance)},
+        )
         reminders_sent += 1
 
     # 2. Suspensions dès J+1 de retard (date_echeance < ref_date)

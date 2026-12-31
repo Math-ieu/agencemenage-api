@@ -115,6 +115,7 @@ from .services.notification_service import (
     notify_objet_trouve,
     notify_objet_trouve_client,
     notify_reactivation_client,
+    notify_hors_delai_commercial,
 )
 
 
@@ -864,14 +865,16 @@ class CommandeAirbnbViewSet(viewsets.ModelViewSet):
             total_ttc=Decimal(str(pricing['total_ttc_hors_linge'])),
         )
         if commande.hors_delai_derogation:
+            derog_motif = str(self.request.data.get('motif_derogation', cutoff.get('message', '')))
             JournalAuditAirbnb.objects.create(
                 entite='CommandeAirbnb',
                 entite_id=str(commande.id),
                 action='creation_hors_delai_derogation',
                 user=self.request.user,
-                motif=str(self.request.data.get('motif_derogation', cutoff.get('message', ''))),
+                motif=derog_motif,
                 valeur_apres={'date_prestation': str(date_prestation), 'creneau': creneau},
             )
+            notify_hors_delai_commercial(commande, motif=derog_motif)
         if commande.statut in ('saisie', 'confirmee'):
             notify_commande_confirmee(commande)
         self._last_created_commande = commande
@@ -992,14 +995,16 @@ class CommandeAirbnbViewSet(viewsets.ModelViewSet):
 
         updated = serializer.save(**save_kwargs)
         if hors_delai_bypassed:
+            derog_motif = str(self.request.data.get('motif_derogation', cutoff.get('message', '')))
             JournalAuditAirbnb.objects.create(
                 entite='CommandeAirbnb',
                 entite_id=str(updated.id),
                 action='modification_hors_delai_derogation',
                 user=self.request.user,
-                motif=str(self.request.data.get('motif_derogation', cutoff.get('message', ''))),
+                motif=derog_motif,
                 valeur_apres={'date_prestation': str(new_date), 'creneau': new_creneau},
             )
+            notify_hors_delai_commercial(updated, motif=derog_motif)
 
     @action(detail=False, methods=['post'])
     def calculate_price(self, request):
@@ -1176,6 +1181,8 @@ class CommandeAirbnbViewSet(viewsets.ModelViewSet):
             intervenante_2=prev_intervenante_2,
             runner=prev_runner,
         )
+        if hors_delai and can_bypass:
+            notify_hors_delai_commercial(commande, motif=motif or "Annulation hors délai")
         return Response({
             'success': True,
             'statut': commande.statut,
@@ -1796,6 +1803,13 @@ class FiletLingeViewSet(viewsets.ModelViewSet):
         return Response({'success': True, 'statut': filet.statut})
 
     @action(detail=True, methods=['post'])
+    def marquer_sechage(self, request, pk=None):
+        filet = self.get_object()
+        filet.statut = 'en_sechage'
+        filet.save(update_fields=['statut', 'updated_at'])
+        return Response({'success': True, 'statut': filet.statut})
+
+    @action(detail=True, methods=['post'])
     def marquer_pret(self, request, pk=None):
         filet = self.get_object()
         if filet.ecart != 0 and not filet.ecart_arbitre:
@@ -2102,6 +2116,9 @@ class SignalementCommandeViewSet(viewsets.ModelViewSet):
     def perform_create(self, serializer):
         commande = serializer.validated_data.get('commande')
         _assert_client_access(self.request.user, commande.bien.client if commande else None)
+        if getattr(self.request.user, 'role', None) == 'runner':
+            if not commande or commande.runner_id != self.request.user.id:
+                raise PermissionDenied("Accès refusé : vous ne pouvez signaler un incident que sur vos propres missions.")
         sig = serializer.save(signale_par=self.request.user)
         cmd = sig.commande
         if sig.motif == 'bien_sale':

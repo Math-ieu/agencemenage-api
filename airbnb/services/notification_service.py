@@ -327,6 +327,7 @@ def notify_commande_annulee(
 
 # ─── 7. Signalements & Remise en état ─────────────────────────────────────
 def notify_signalement_operations(signalement):
+    from django.contrib.auth import get_user_model
     cmd = signalement.commande
     client = cmd.bien.client if cmd.bien else None
     commercial = client.assigned_commercial if client else None
@@ -335,10 +336,52 @@ def notify_signalement_operations(signalement):
     title = f"Signalement ({motif_lbl}) — {cmd.numero}"
     msg = f"Bien {cmd.bien.code} : {signalement.description or motif_lbl}."
     _create_app_notification('airbnb_incident', title, msg, target_roles=['operations'], commande_airbnb=cmd, lien_url=f'/airbnb/commandes/{cmd.id}')
+    if signalement.motif == 'bien_sale':
+        User = get_user_model()
+        for ops_user in User.objects.filter(
+            role__in=['responsable_operations', 'charge_operations'],
+            is_active=True,
+        ).exclude(phone=''):
+            _send_whatsapp(
+                ops_user.phone,
+                'signalement_client',
+                variables=[cmd.numero, cmd.bien.code, motif_lbl],
+            )
     if commercial:
         _create_app_notification('airbnb_incident', title, msg, target_user=commercial, commande_airbnb=cmd, lien_url=f'/airbnb/commandes/{cmd.id}')
         if commercial.phone:
             _send_whatsapp(commercial.phone, 'signalement_client', variables=[cmd.numero, cmd.bien.code, motif_lbl])
+
+
+def notify_hors_delai_commercial(commande, motif: str = ''):
+    """Notifie le commercial assigné (ou R.C.) en cas d'opération hors délai cut-off (template airbnb_hors_delai_commercial)."""
+    from django.contrib.auth import get_user_model
+    client = commande.bien.client if commande.bien else None
+    commercial = client.assigned_commercial if client else None
+    reason = (motif or 'Dérogation hors délai cut-off').strip()
+    title = f"Opération hors délai — {commande.numero}"
+    msg = f"Commande {commande.numero} ({commande.bien.code}) le {commande.date_prestation.strftime('%d/%m/%Y')} : {reason}."
+    vars_list = [
+        commande.numero,
+        commande.bien.code,
+        commande.date_prestation.strftime('%d/%m/%Y'),
+        reason,
+    ]
+    if commercial:
+        _create_app_notification(
+            'airbnb_commande', title, msg,
+            target_user=commercial, commande_airbnb=commande, lien_url=f'/airbnb/commandes/{commande.id}',
+        )
+        if commercial.phone:
+            _send_whatsapp(commercial.phone, 'hors_delai_commercial', variables=vars_list)
+    else:
+        _create_app_notification(
+            'airbnb_commande', title, msg,
+            target_roles=['responsable_commercial'], commande_airbnb=commande, lien_url=f'/airbnb/commandes/{commande.id}',
+        )
+        User = get_user_model()
+        for rc_user in User.objects.filter(role='responsable_commercial', is_active=True).exclude(phone=''):
+            _send_whatsapp(rc_user.phone, 'hors_delai_commercial', variables=vars_list)
 
 
 def notify_signalement_client(signalement):
@@ -572,6 +615,12 @@ def notify_rappel_impaye(facture):
     _send_whatsapp(_client_whatsapp_phone(client), 'rappel_paiement', variables=[facture.numero, str(facture.reste_a_payer), str(facture.date_echeance)])
     if client.assigned_commercial:
         _create_app_notification('airbnb_facture', title, msg, target_user=client.assigned_commercial, lien_url='/airbnb/facturation')
+        if client.assigned_commercial.phone:
+            _send_whatsapp(
+                client.assigned_commercial.phone,
+                'rappel_paiement',
+                variables=[facture.numero, str(facture.reste_a_payer), str(facture.date_echeance)],
+            )
 
 
 def notify_virement_declare(facture):
@@ -586,6 +635,7 @@ def notify_virement_declare(facture):
 
 
 def notify_suspension_client(client, facture, cancelled_orders: list = None):
+    from django.contrib.auth import get_user_model
     title = f"Compte Airbnb suspendu pour impayé — {client.display_name}"
     msg = f"Échéance dépassée sur la facture {facture.numero}. Les commandes futures planifiées ont été annulées."
     _notify_client_portal_users(client, 'airbnb_suspension', title, msg, lien_url='/airbnb/portail')
@@ -595,7 +645,12 @@ def notify_suspension_client(client, facture, cancelled_orders: list = None):
 
     if client.assigned_commercial:
         _create_app_notification('airbnb_suspension', title, msg, target_user=client.assigned_commercial, lien_url='/airbnb/facturation')
+        if client.assigned_commercial.phone:
+            _send_whatsapp(client.assigned_commercial.phone, 'suspension_client', variables=[client.display_name, facture.numero])
     _create_app_notification('airbnb_suspension', title, msg, target_roles=['responsable_facturation'], lien_url='/airbnb/facturation')
+    User = get_user_model()
+    for rf_user in User.objects.filter(role='responsable_facturation', is_active=True).exclude(phone=''):
+        _send_whatsapp(rf_user.phone, 'suspension_client', variables=[client.display_name, facture.numero])
 
     if cancelled_orders:
         _create_app_notification(

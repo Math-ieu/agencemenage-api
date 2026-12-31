@@ -688,7 +688,8 @@ class RoleBasedPermission(permissions.BasePermission):
                 return action in [
                     'list', 'retrieve', 'update', 'partial_update',
                     'figer_montant', 'recevoir_laverie', 'marquer_lavage',
-                    'marquer_pret', 'remettre_runner', 'arbitrer_ecart',
+                    'marquer_sechage', 'marquer_pret', 'remettre_runner',
+                    'arbitrer_ecart', 'tournee_runner',
                 ]
             if role in ['client_conciergerie', 'responsable_facturation']:
                 return action in ['list', 'retrieve']
@@ -723,6 +724,8 @@ class RoleBasedPermission(permissions.BasePermission):
                     'list', 'retrieve', 'create', 'transmettre_client',
                     'accord_client', 'arbitrer',
                 ]
+            if role == 'runner':
+                return action in ['list', 'retrieve', 'create']
             if role == 'client_conciergerie':
                 return action in ['list', 'retrieve', 'repondre', 'accord', 'accord_client']
             if role in ['responsable_facturation', 'operationnel']:
